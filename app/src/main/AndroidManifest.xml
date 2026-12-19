@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- USB devices plugged into the phone can be handed to a VM; not needed to run. -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -33,6 +38,15 @@
 
         <activity android:name=".ui.LibraryActivity" />
 
+        <activity android:name=".ui.SnapshotsActivity" />
+
+        <activity android:name=".ui.LogActivity" />
+
+        <activity
+            android:name=".ui.ConsoleActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+
         <activity
             android:name=".ui.VmActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
@@ -41,7 +55,7 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.Maple.Vm"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
 
         <service
             android:name=".qemu.VmService"

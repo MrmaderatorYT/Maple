@@ -41,6 +41,7 @@ public final class LibraryActivity extends Activity {
         entries = CatalogEntry.load(this);
         ListView list = new ListView(this);
         setContentView(list);
+        Insets.fit(list);
         final float d = getResources().getDisplayMetrics().density;
 
         adapter = new BaseAdapter() {

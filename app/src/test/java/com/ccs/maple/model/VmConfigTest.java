@@ -29,6 +29,9 @@ public class VmConfigTest {
         a.sound = false;
         a.sharedUri = "content://com.android.externalstorage.documents/tree/primary%3AShare";
         a.sharedWritable = true;
+        a.lanAccess = true;
+        a.serialConsole = true;
+        a.bootSnapshot = "before-update";
         a.profile = VmConfig.PROFILE_SUSTAINED;
         a.displayWidth = 1280;
         a.displayHeight = 720;
@@ -61,6 +64,9 @@ public class VmConfigTest {
         assertEquals(a.sound, b.sound);
         assertEquals(a.sharedUri, b.sharedUri);
         assertEquals(a.sharedWritable, b.sharedWritable);
+        assertEquals(a.lanAccess, b.lanAccess);
+        assertEquals(a.serialConsole, b.serialConsole);
+        assertEquals(a.bootSnapshot, b.bootSnapshot);
         assertEquals(a.profile, b.profile);
         assertEquals(a.displayWidth, b.displayWidth);
         assertEquals(a.displayHeight, b.displayHeight);

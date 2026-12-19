@@ -1,6 +1,8 @@
 package com.ccs.maple.qemu;
 
 import android.content.Context;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -9,6 +11,7 @@ import android.system.OsConstants;
 import android.util.Log;
 
 import com.ccs.maple.R;
+import com.ccs.maple.model.OsType;
 import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.model.VmStore;
 import com.ccs.maple.util.Io;
@@ -21,7 +24,11 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** One running QEMU process and its control channel. */
@@ -59,6 +66,35 @@ public final class VmSession implements QmpClient.EventListener {
     private volatile boolean resumedState;
     private volatile boolean stopRequested;
     private long startedAt;
+
+    // Devices plugged in while the VM runs (never part of a saved state).
+    private final Object plugLock = new Object();
+    private final Set<String> deletedDevices = new HashSet<>();
+    private final Map<String, UsbAttachment> usb = new LinkedHashMap<>();
+    private volatile String usbBus;
+    private volatile String storageUsbBus;
+    private volatile SerialConsole serial;
+    private boolean shareReady;
+    private boolean shareAttached;
+    private int usbCounter;
+    /** The disc inserted at run time (a block node and the descriptor set behind it). */
+    private String cdNode;
+    private int cdFdset;
+    private int cdCounter;
+
+    /** A USB device of the phone that has been handed to the guest. */
+    private static final class UsbAttachment {
+        final UsbDevice device;
+        final UsbDeviceConnection conn;
+        String qdev;
+        int fdset;
+        boolean plugged;
+
+        UsbAttachment(UsbDevice device, UsbDeviceConnection conn) {
+            this.device = device;
+            this.conn = conn;
+        }
+    }
 
     public VmSession(Context context, VmConfig vm) {
         this.app = context.getApplicationContext();
@@ -157,6 +193,13 @@ public final class VmSession implements QmpClient.EventListener {
         cpus = cmd.cpus;
         relativePointer = cmd.relativePointer;
         resumedState = cmd.resumesSavedState;
+        usbBus = cmd.usbBus;
+        storageUsbBus = cmd.storageUsbBus;
+        if (!vm.bootSnapshot.isEmpty()) {
+            // "Start from this snapshot" applies to one start only.
+            vm.bootSnapshot = "";
+            store.save(vm);
+        }
 
         int[] keep = new int[cmd.fds.size()];
         for (int i = 0; i < keep.length; i++) keep[i] = cmd.fds.get(i).getFd();
@@ -184,6 +227,11 @@ public final class VmSession implements QmpClient.EventListener {
         }
         pid = child;
         startedAt = SystemClock.elapsedRealtime();
+        if (cmd.serialSocket != null) {
+            SerialConsole console = new SerialConsole(cmd.serialSocket);
+            serial = console;
+            console.start();
+        }
         for (String w : cmd.warnings) message(w);
 
         Thread waiter = new Thread(() -> onExit(NativeBridge.waitFor(child)), "vm-wait");
@@ -213,6 +261,9 @@ public final class VmSession implements QmpClient.EventListener {
         }
         client.setListener(this);
         qmp = client;
+        synchronized (plugLock) {
+            attachShare(client);
+        }
 
         if (resumedState) {
             // The snapshot has been consumed; a later crash must cold boot.
@@ -263,6 +314,15 @@ public final class VmSession implements QmpClient.EventListener {
             }
         }
         vcpuLoad = new float[0];
+        SerialConsole console = serial;
+        serial = null;
+        if (console != null) console.close();
+        synchronized (plugLock) {
+            shareAttached = false;
+            cdNode = null;
+            for (UsbAttachment a : usb.values()) a.conn.close();
+            usb.clear();
+        }
         saveShare();
         setState(State.STOPPED);
         VmService.onSessionStopped(this);
@@ -270,35 +330,356 @@ public final class VmSession implements QmpClient.EventListener {
 
     // ------------------------------------------------------------------ shared folder
 
-    /** Mirrors the picked folder into the VM's private directory that QEMU serves. */
+    /** Brings the shared drive's image up to date with the folder on the phone. */
     private void prepareShare() {
-        if (vm.sharedUri.isEmpty()) return;
-        File staging = SharedFolder.stagingDir(vmDir);
-        if (vm.hasSuspendState && staging.isDirectory()) {
-            // The saved guest has this drive's contents cached; changing them under it would
-            // corrupt what the guest sees.
-            return;
-        }
-        message(app.getString(R.string.share_copying));
+        shareReady = false;
+        if (vm.sharedUri.isEmpty() || vm.os == OsType.DOS) return;
         try {
-            SharedFolder.stage(app, Uri.parse(vm.sharedUri), vmDir);
-        } catch (SharedFolder.TooLargeException e) {
-            Io.deleteRecursive(staging);
-            message(app.getString(R.string.share_too_large, Io.humanSize(SharedFolder.MAX_BYTES)));
+            SharedFolder.Prepared p = SharedFolder.prepare(app, Uri.parse(vm.sharedUri), vmDir,
+                    vm.sharedWritable);
+            shareReady = true;
+            if (!p.skipped.isEmpty()) {
+                message(app.getString(R.string.share_skipped, String.join(", ", p.skipped)));
+            }
+        } catch (SharedFolder.NoSpaceException e) {
+            message(app.getString(R.string.share_no_space, Io.humanSize(e.needed)));
         } catch (Exception e) {
-            Log.w(TAG, "share staging failed", e);
-            Io.deleteRecursive(staging);
+            Log.w(TAG, "share preparation failed", e);
             message(app.getString(R.string.share_failed, String.valueOf(e.getMessage())));
         }
     }
 
     /** Copies files the guest created or changed back into the picked folder. */
     private void saveShare() {
-        if (vm.sharedUri.isEmpty() || !vm.sharedWritable) return;
-        SharedFolder.WriteBack r = SharedFolder.writeBack(app, Uri.parse(vm.sharedUri), vmDir);
+        if (vm.sharedUri.isEmpty() || !vm.sharedWritable || !shareReady) return;
+        SharedFolder.WriteBack r = SharedFolder.writeBack(app, Uri.parse(vm.sharedUri), vmDir,
+                true);
+        if (r.error != null) message(app.getString(R.string.share_unreadable, r.error));
         if (r.copied > 0) message(app.getString(R.string.share_saved, r.copied));
         if (!r.failed.isEmpty()) {
             message(app.getString(R.string.share_save_failed, String.join(", ", r.failed)));
+        }
+    }
+
+    /** Plugs the shared drive into the guest as a USB stick. Caller holds plugLock. */
+    private void attachShare(QmpClient c) {
+        if (shareAttached || !shareReady) return;
+        File image = SharedFolder.image(vmDir);
+        if (!image.isFile()) return;
+        try {
+            c.execute("blockdev-add", json("driver", "raw", "node-name", "share0",
+                    "read-only", !vm.sharedWritable,
+                    "file", json("driver", "file", "filename", image.getAbsolutePath())), 10000);
+            try {
+                c.execute("device_add", json("driver", "usb-storage", "drive", "share0",
+                        "id", "sharedev", "removable", true, "bus", storageUsbBus), 10000);
+            } catch (IOException e) {
+                try {
+                    c.execute("blockdev-del", json("node-name", "share0"), 5000);
+                } catch (IOException ignored) {
+                    // the node goes away with the process at the latest
+                }
+                throw e;
+            }
+            shareAttached = true;
+        } catch (IOException e) {
+            Log.w(TAG, "share attach failed", e);
+            message(app.getString(R.string.share_failed, String.valueOf(e.getMessage())));
+        }
+    }
+
+    /** Unplugs the shared drive, like pulling a USB stick. Caller holds plugLock. */
+    private void detachShare(QmpClient c) {
+        if (!shareAttached) return;
+        shareAttached = false;
+        try {
+            unplug(c, "sharedev");
+        } catch (IOException e) {
+            Log.w(TAG, "share detach failed", e);
+        }
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                c.execute("blockdev-del", json("node-name", "share0"), 5000);
+                return;
+            } catch (IOException e) {
+                SystemClock.sleep(300); // still referenced until the device is gone
+            }
+        }
+    }
+
+    /** True when this VM has a shared folder that can be synchronised. */
+    public boolean hasShare() {
+        return !vm.sharedUri.isEmpty() && vm.os != OsType.DOS;
+    }
+
+    /**
+     * Brings both sides up to date without restarting the VM: the drive is unplugged, files
+     * the guest changed are copied to the phone, the folder is read again, and the drive is
+     * plugged back in. Blocks; call from a background thread.
+     */
+    public void syncShare() throws IOException {
+        QmpClient c = qmpOrThrow();
+        synchronized (plugLock) {
+            detachShare(c);
+            saveShare();
+            prepareShare();
+            attachShare(c);
+            if (!shareAttached) throw new IOException(app.getString(R.string.share_sync_failed));
+        }
+    }
+
+    // ------------------------------------------------------------------ disc drive
+
+    /** Finds the CD drive in a {@code query-block} reply; throws if this VM cannot swap discs. */
+    private JSONObject cdDrive(QmpClient c) throws IOException {
+        JSONArray drives = c.execute("query-block").optJSONArray("return");
+        for (int i = 0; drives != null && i < drives.length(); i++) {
+            JSONObject d = drives.optJSONObject(i);
+            if (d == null || !"cd0".equals(d.optString("device"))) continue;
+            if (!d.optBoolean("removable", false) || d.optString("qdev", "").isEmpty()) break;
+            return d;
+        }
+        throw new IOException(app.getString(R.string.cd_not_changeable));
+    }
+
+    /** Opens the tray and takes out whatever is in the drive. Caller holds plugLock. */
+    private void removeDisc(QmpClient c, JSONObject drive) throws IOException {
+        String qdev = drive.optString("qdev");
+        // "force" opens the tray even if the guest has locked it, like the pinhole on a drive.
+        c.execute("blockdev-open-tray", json("id", qdev, "force", true), 10000);
+        if (drive.has("inserted")) {
+            c.execute("blockdev-remove-medium", json("id", qdev), 10000);
+        }
+        if (cdNode != null) {
+            try {
+                c.execute("blockdev-del", json("node-name", cdNode), 5000);
+            } catch (IOException e) {
+                Log.w(TAG, "old disc node not removed", e);
+            }
+            removeFdset(c, cdFdset);
+            cdNode = null;
+        }
+    }
+
+    /** Takes the disc out of the drive. Blocks. */
+    public void ejectDisc() throws IOException {
+        QmpClient c = qmpOrThrow();
+        synchronized (plugLock) {
+            removeDisc(c, cdDrive(c));
+        }
+        vm.cdUri = "";
+        vm.cdPath = "";
+        vm.cdLabel = "";
+        vm.bootCdFirst = false;
+        store.save(vm);
+    }
+
+    /** Puts another disc image into the drive. Blocks. */
+    public void insertDisc(Uri uri, String label) throws IOException {
+        QmpClient c = qmpOrThrow();
+        ParcelFileDescriptor pfd;
+        try {
+            pfd = app.getContentResolver().openFileDescriptor(uri, "r");
+        } catch (Exception e) {
+            throw new IOException(String.valueOf(e.getMessage()));
+        }
+        if (pfd == null) throw new IOException("cannot open the image");
+        try {
+            synchronized (plugLock) {
+                JSONObject drive = cdDrive(c);
+                removeDisc(c, drive);
+                String qdev = drive.optString("qdev");
+                int n = ++cdCounter;
+                int fdset = 200 + n;
+                String node = "disc" + n;
+                c.execute("add-fd", json("fdset-id", fdset), 5000, pfd.getFileDescriptor());
+                try {
+                    c.execute("blockdev-add", json("driver", "raw", "node-name", node,
+                            "read-only", true,
+                            "file", json("driver", "file", "filename", "/dev/fdset/" + fdset,
+                                    "locking", "off")), 10000);
+                    try {
+                        c.execute("blockdev-insert-medium", json("id", qdev, "node-name", node),
+                                10000);
+                    } catch (IOException e) {
+                        c.execute("blockdev-del", json("node-name", node), 5000);
+                        throw e;
+                    }
+                } catch (IOException e) {
+                    removeFdset(c, fdset);
+                    throw e;
+                }
+                cdNode = node;
+                cdFdset = fdset;
+                c.execute("blockdev-close-tray", json("id", qdev), 10000);
+            }
+        } finally {
+            try {
+                pfd.close();
+            } catch (IOException ignored) {
+                // QEMU holds its own copy
+            }
+        }
+        // The next start uses the same disc, so a saved state finds what it expects.
+        vm.cdUri = uri.toString();
+        vm.cdPath = "";
+        vm.cdLabel = label == null ? "" : label;
+        vm.cdIsDiskImage = false;
+        store.save(vm);
+    }
+
+    // ------------------------------------------------------------------ hot plug
+
+    private static JSONObject json(Object... keyValues) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < keyValues.length; i += 2) {
+                o.put((String) keyValues[i], keyValues[i + 1]);
+            }
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+        return o;
+    }
+
+    /** Removes a device and waits until QEMU reports that it is gone. */
+    private void unplug(QmpClient c, String id) throws IOException {
+        synchronized (deletedDevices) {
+            deletedDevices.remove(id);
+        }
+        c.execute("device_del", json("id", id), 10000);
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        synchronized (deletedDevices) {
+            while (!deletedDevices.remove(id)) {
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0) return;
+                try {
+                    deletedDevices.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Unplugs everything that was plugged in at run time. A saved state must only contain the
+     * hardware from the command line, otherwise it cannot be loaded again.
+     */
+    private void detachPlugged(QmpClient c) {
+        detachShare(c);
+        for (UsbAttachment a : usb.values()) {
+            if (a.plugged) unplugUsb(c, a);
+        }
+    }
+
+    private void replug(QmpClient c) {
+        attachShare(c);
+        for (UsbAttachment a : usb.values()) {
+            if (a.plugged) continue;
+            try {
+                plugUsb(c, a);
+            } catch (IOException e) {
+                message(app.getString(R.string.usb_attach_failed, String.valueOf(e.getMessage())));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ USB devices
+
+    /** Names (as in {@link UsbDevice#getDeviceName()}) of the devices given to the guest. */
+    public Set<String> attachedUsb() {
+        synchronized (plugLock) {
+            return new HashSet<>(usb.keySet());
+        }
+    }
+
+    /**
+     * Gives an opened USB device to the guest. Blocks; call from a background thread. The
+     * session takes ownership of {@code conn}.
+     */
+    public void attachUsb(UsbDevice device, UsbDeviceConnection conn) throws IOException {
+        QmpClient c;
+        try {
+            c = qmpOrThrow();
+        } catch (IOException e) {
+            conn.close();
+            throw e;
+        }
+        synchronized (plugLock) {
+            if (usb.containsKey(device.getDeviceName())) {
+                conn.close();
+                return;
+            }
+            UsbAttachment a = new UsbAttachment(device, conn);
+            try {
+                plugUsb(c, a);
+            } catch (IOException e) {
+                conn.close();
+                throw e;
+            }
+            usb.put(device.getDeviceName(), a);
+        }
+    }
+
+    /** Takes a USB device away from the guest. Blocks. */
+    public void detachUsb(String deviceName) {
+        QmpClient c = qmp;
+        synchronized (plugLock) {
+            UsbAttachment a = usb.remove(deviceName);
+            if (a == null) return;
+            if (c != null && a.plugged) unplugUsb(c, a);
+            a.conn.close();
+        }
+    }
+
+    private void plugUsb(QmpClient c, UsbAttachment a) throws IOException {
+        int n = ++usbCounter;
+        a.fdset = 100 + n;
+        a.qdev = "usbhost" + n;
+        // QEMU cannot open /dev/bus/usb itself; it gets the descriptor Android opened for us.
+        ParcelFileDescriptor dup = ParcelFileDescriptor.fromFd(a.conn.getFileDescriptor());
+        try {
+            c.execute("add-fd", json("fdset-id", a.fdset), 5000, dup.getFileDescriptor());
+        } finally {
+            dup.close();
+        }
+        List<String> buses = new ArrayList<>();
+        buses.add(storageUsbBus);
+        if (usbBus != null && !usbBus.equals(storageUsbBus)) buses.add(usbBus);
+        IOException last = null;
+        for (String bus : buses) {
+            // On older machine types the fast bus only takes high-speed devices; the slow one
+            // takes the rest.
+            try {
+                c.execute("device_add", json("driver", "usb-host",
+                        "hostdevice", "/dev/fdset/" + a.fdset, "id", a.qdev, "bus", bus), 15000);
+                a.plugged = true;
+                return;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        removeFdset(c, a.fdset);
+        throw last != null ? last : new IOException("no USB bus");
+    }
+
+    private void unplugUsb(QmpClient c, UsbAttachment a) {
+        a.plugged = false;
+        try {
+            unplug(c, a.qdev);
+        } catch (IOException e) {
+            Log.w(TAG, "usb detach failed", e);
+        }
+        removeFdset(c, a.fdset);
+    }
+
+    private static void removeFdset(QmpClient c, int fdset) {
+        try {
+            c.execute("remove-fd", json("fdset-id", fdset), 5000);
+        } catch (IOException ignored) {
+            // QEMU drops the set by itself once nothing uses it
         }
     }
 
@@ -314,6 +695,9 @@ public final class VmSession implements QmpClient.EventListener {
                 if (allowSuspend && vm.suspendOnStop) {
                     try {
                         c.execute("stop");
+                        synchronized (plugLock) {
+                            detachPlugged(c);
+                        }
                         String out = c.hmp("savevm " + VmConfig.SUSPEND_TAG, 15 * 60 * 1000L);
                         if (out.trim().isEmpty()) {
                             vm.hasSuspendState = true;
@@ -386,22 +770,50 @@ public final class VmSession implements QmpClient.EventListener {
         async(() -> qmpOrThrow().execute("system_reset"));
     }
 
-    /** Saves a named state; reports the outcome through {@link Listener#onVmMessage}. */
-    public void saveState(String tag) {
-        async(() -> {
-            String out = qmpOrThrow().hmp("savevm " + tag, 15 * 60 * 1000L).trim();
-            message(out.isEmpty() ? app.getString(R.string.msg_state_saved)
-                    : app.getString(R.string.err_save_state, out));
-        });
+    // ------------------------------------------------------------------ snapshots
+
+    /** The serial console of this VM, or null when it has none or is not running. */
+    public SerialConsole serial() {
+        return serial;
     }
 
-    public void loadState(String tag) {
-        async(() -> {
-            String out = qmpOrThrow().hmp("loadvm " + tag, 15 * 60 * 1000L).trim();
-            message(out.isEmpty() ? app.getString(R.string.msg_state_loaded)
-                    : app.getString(R.string.err_load_state, out));
-            // loadvm leaves the VM in the run state it had before the command.
-        });
+    /** Lists the saved states of the running VM. Blocks. */
+    public List<Snapshots.Info> snapshots() throws IOException {
+        return Snapshots.fromQueryBlock(qmpOrThrow().execute("query-block"));
+    }
+
+    /**
+     * Saves the VM's state under {@code tag}. Blocks, possibly for minutes. Returns QEMU's
+     * complaint, or an empty string on success.
+     */
+    public String saveSnapshot(String tag) throws IOException {
+        QmpClient c = qmpOrThrow();
+        synchronized (plugLock) {
+            detachPlugged(c);
+            try {
+                return c.hmp("savevm " + tag, 15 * 60 * 1000L).trim();
+            } finally {
+                replug(c);
+            }
+        }
+    }
+
+    /** Goes back to a saved state. Blocks. Returns QEMU's complaint, or "" on success. */
+    public String loadSnapshot(String ref) throws IOException {
+        QmpClient c = qmpOrThrow();
+        synchronized (plugLock) {
+            detachPlugged(c);
+            try {
+                return c.hmp("loadvm " + ref, 15 * 60 * 1000L).trim();
+            } finally {
+                replug(c);
+            }
+        }
+    }
+
+    /** Deletes a saved state. Blocks. Returns QEMU's complaint, or "" on success. */
+    public String deleteSnapshot(String ref) throws IOException {
+        return qmpOrThrow().hmp("delvm " + ref, 5 * 60 * 1000L).trim();
     }
 
     private interface QmpTask {
@@ -427,6 +839,15 @@ public final class VmSession implements QmpClient.EventListener {
     @Override
     public void onQmpEvent(String name, JSONObject data) {
         Log.d(TAG, vm.name + " event " + name);
+        if ("DEVICE_DELETED".equals(name) && data != null) {
+            String device = data.optString("device", "");
+            if (!device.isEmpty()) {
+                synchronized (deletedDevices) {
+                    deletedDevices.add(device);
+                    deletedDevices.notifyAll();
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ vCPU load and pinning

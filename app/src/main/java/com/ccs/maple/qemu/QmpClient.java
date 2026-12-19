@@ -8,6 +8,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.Closeable;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -77,16 +78,31 @@ public final class QmpClient implements Closeable {
      *
      * @throws IOException on transport failure, timeout, or a QMP error reply
      */
-    public synchronized JSONObject execute(String command, JSONObject args, long timeoutMs)
+    public JSONObject execute(String command, JSONObject args, long timeoutMs)
             throws IOException {
+        return execute(command, args, timeoutMs, null);
+    }
+
+    /**
+     * Runs one command and hands {@code fd} to QEMU along with it (SCM_RIGHTS), as the
+     * {@code add-fd} and {@code getfd} commands expect. The caller keeps ownership of its
+     * descriptor; QEMU receives a duplicate.
+     */
+    public synchronized JSONObject execute(String command, JSONObject args, long timeoutMs,
+                                           FileDescriptor fd) throws IOException {
         if (closed) throw new IOException("QMP connection closed");
         try {
             JSONObject req = new JSONObject();
             req.put("execute", command);
             if (args != null) req.put("arguments", args);
             replies.clear();
-            out.write((req + "\r\n").getBytes(StandardCharsets.UTF_8));
-            out.flush();
+            if (fd != null) socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
+            try {
+                out.write((req + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } finally {
+                if (fd != null) socket.setFileDescriptorsForSend(null);
+            }
             JSONObject reply = replies.poll(timeoutMs, TimeUnit.MILLISECONDS);
             if (reply == null) throw new IOException("QMP timeout: " + command);
             if (reply.has("error")) {

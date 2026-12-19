@@ -60,7 +60,11 @@ public final class VmConfig {
     public boolean network = true;
     /** Entries look like "tcp:2222:22" (protocol:host port:guest port). */
     public final List<String> portForwards = new ArrayList<>();
+    /** Forwarded ports are reachable from other devices on the network, not only this phone. */
+    public boolean lanAccess = false;
     public boolean sound = true;
+    /** Gives the guest a serial port shown in the app's text console. */
+    public boolean serialConsole = false;
 
     /**
      * Folder picked with the system folder picker (a document tree URI), exposed to the guest
@@ -85,6 +89,8 @@ public final class VmConfig {
     public boolean suspendOnStop = false;
     /** A "maple-suspend" snapshot exists and should be resumed on next start. */
     public boolean hasSuspendState = false;
+    /** Snapshot to start from on the next start only (set from the snapshots screen), or "". */
+    public String bootSnapshot = "";
 
     public long created = System.currentTimeMillis();
     public long lastUsed = 0;
@@ -125,7 +131,9 @@ public final class VmConfig {
         JSONArray pf = new JSONArray();
         for (String s : portForwards) pf.put(s);
         o.put("portForwards", pf);
+        o.put("lanAccess", lanAccess);
         o.put("sound", sound);
+        o.put("serialConsole", serialConsole);
         o.put("sharedUri", sharedUri);
         o.put("sharedWritable", sharedWritable);
         o.put("profile", profile);
@@ -141,6 +149,7 @@ public final class VmConfig {
         o.put("win11Helper", win11Helper);
         o.put("suspendOnStop", suspendOnStop);
         o.put("hasSuspendState", hasSuspendState);
+        o.put("bootSnapshot", bootSnapshot);
         o.put("created", created);
         o.put("lastUsed", lastUsed);
         return o;
@@ -167,7 +176,9 @@ public final class VmConfig {
         if (pf != null) {
             for (int i = 0; i < pf.length(); i++) c.portForwards.add(pf.optString(i));
         }
+        c.lanAccess = o.optBoolean("lanAccess", false);
         c.sound = o.optBoolean("sound", true);
+        c.serialConsole = o.optBoolean("serialConsole", false);
         // Older versions stored a file path ("sharedFolder"); it cannot be used without broad
         // storage access, so such a share is dropped and has to be picked again.
         c.sharedUri = o.optString("sharedUri", "");
@@ -185,6 +196,7 @@ public final class VmConfig {
         c.win11Helper = o.optBoolean("win11Helper", false);
         c.suspendOnStop = o.optBoolean("suspendOnStop", false);
         c.hasSuspendState = o.optBoolean("hasSuspendState", false);
+        c.bootSnapshot = o.optString("bootSnapshot", "");
         c.created = o.optLong("created", System.currentTimeMillis());
         c.lastUsed = o.optLong("lastUsed", 0);
         return c;

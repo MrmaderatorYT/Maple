@@ -3,6 +3,8 @@ package com.ccs.maple.ui;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -59,7 +61,8 @@ import java.util.Set;
 public final class VmActivity extends Activity implements VmSession.Listener,
         VmDisplayView.Callback {
     private static final String EXTRA_ID = "vm";
-    private static final String STATE_TAG = "maple-manual";
+    /** Longest text "Paste" will type; a keyboard is slow, so more would take minutes. */
+    private static final int PASTE_LIMIT = 5000;
 
     public static Intent intent(Context c, String vmId) {
         // A distinct data URI per VM gives every running VM its own entry in Recents.
@@ -80,6 +83,8 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     private final Map<Integer, Button> stickyButtons = new HashMap<>();
     private boolean errorShown;
     private boolean inPip;
+    private UsbDevices usbDevices;
+    private int swallowKeyUp;
 
     private final Runnable hudTick = new Runnable() {
         @Override
@@ -115,8 +120,17 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         buildUi();
         setTaskDescription(new android.app.ActivityManager.TaskDescription(vm.name));
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Apps targeting Android 16 no longer get onBackPressed(); Back has to be claimed
+            // here, otherwise it would close the VM screen instead of opening the menu.
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBack);
+        }
+
         session = VmService.start(this, vm);
         session.addListener(this);
+        usbDevices = new UsbDevices(this, session);
+        usbDevices.register();
         onVmStateChanged(session);
     }
 
@@ -210,6 +224,7 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         keysScroll.setVisibility(vm.showKeys ? View.VISIBLE : View.GONE);
 
         setContentView(root);
+        Insets.fitBottom(root);
         display.requestFocus();
     }
 
@@ -262,7 +277,11 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         if (session != null) session.removeListener(this);
-        if (display != null) display.disconnect();
+        if (usbDevices != null) usbDevices.unregister();
+        if (display != null) {
+            display.cancelPaste();
+            display.disconnect();
+        }
         super.onDestroy();
     }
 
@@ -397,9 +416,14 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     // ------------------------------------------------------------------ menu
 
     private static final int M_KEYBOARD = 1, M_KEYS = 2, M_HUD = 3, M_PAUSE = 4, M_CABLE = 5,
-            M_SHOT = 6, M_SAVE = 7, M_LOAD = 8, M_CAD = 9, M_PIP = 10, M_POWER = 11,
-            M_RESET = 12, M_STOP = 13, M_IN_TRACK = 20, M_IN_TOUCH = 21, M_IN_MOUSE = 22,
-            M_SC_FIT = 30, M_SC_STRETCH = 31, M_SC_INT = 32, M_KILL = 14;
+            M_SHOT = 6, M_SNAPSHOTS = 7, M_PASTE = 8, M_CAD = 9, M_PIP = 10, M_POWER = 11,
+            M_RESET = 12, M_STOP = 13, M_KILL = 14, M_CONSOLE = 15, M_USB = 16,
+            M_IN_TRACK = 20, M_IN_TOUCH = 21, M_IN_MOUSE = 22,
+            M_SC_FIT = 30, M_SC_STRETCH = 31, M_SC_INT = 32,
+            M_K_ALT_TAB = 40, M_K_ALT_F4 = 41, M_K_WIN = 42, M_K_CTRL_ESC = 43,
+            M_K_CTRL_ALT_F1 = 44, M_K_CTRL_ALT_F2 = 45, M_K_CTRL_ALT_F7 = 46,
+            M_ZOOM_RESET = 50, M_DISC = 51, M_SYNC = 52, M_LOG = 53;
+    private static final int REQ_DISC = 1;
 
     private void showMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
@@ -407,6 +431,16 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         boolean paused = (session.pauseMask() & VmSession.PAUSE_USER) != 0;
         m.add(0, M_KEYBOARD, 0, R.string.m_keyboard);
         m.add(0, M_KEYS, 0, vm.showKeys ? R.string.m_hide_keys : R.string.m_show_keys);
+        m.add(0, M_PASTE, 0, display.isPasting() ? R.string.m_paste_stop : R.string.m_paste);
+        SubMenu keys = m.addSubMenu(R.string.m_send_keys);
+        keys.add(0, M_CAD, 0, "Ctrl+Alt+Del");
+        keys.add(0, M_K_ALT_TAB, 0, "Alt+Tab");
+        keys.add(0, M_K_ALT_F4, 0, "Alt+F4");
+        keys.add(0, M_K_WIN, 0, "Win");
+        keys.add(0, M_K_CTRL_ESC, 0, "Ctrl+Esc");
+        keys.add(0, M_K_CTRL_ALT_F1, 0, "Ctrl+Alt+F1");
+        keys.add(0, M_K_CTRL_ALT_F2, 0, "Ctrl+Alt+F2");
+        keys.add(0, M_K_CTRL_ALT_F7, 0, "Ctrl+Alt+F7");
         SubMenu in = m.addSubMenu(R.string.f_input_mode);
         in.add(1, M_IN_TRACK, 0, R.string.input_trackpad)
                 .setChecked(VmConfig.INPUT_TRACKPAD.equals(vm.inputMode));
@@ -423,15 +457,19 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         sc.add(2, M_SC_INT, 0, R.string.scale_integer)
                 .setChecked(VmConfig.SCALE_INTEGER.equals(vm.scaling));
         sc.setGroupCheckable(2, true, true);
+        if (display.isZoomed()) m.add(0, M_ZOOM_RESET, 0, R.string.m_zoom_reset);
         m.add(0, M_HUD, 0, vm.showHud ? R.string.m_hide_hud : R.string.m_show_hud);
         m.add(0, M_PAUSE, 0, paused ? R.string.m_resume : R.string.m_pause);
         if (vm.network) {
             m.add(0, M_CABLE, 0, session.linkUp() ? R.string.m_unplug : R.string.m_plug);
         }
         m.add(0, M_SHOT, 0, R.string.m_screenshot);
-        m.add(0, M_SAVE, 0, R.string.m_save_state);
-        m.add(0, M_LOAD, 0, R.string.m_load_state);
-        m.add(0, M_CAD, 0, "Ctrl+Alt+Del");
+        m.add(0, M_SNAPSHOTS, 0, R.string.m_snapshots);
+        if (session.serial() != null) m.add(0, M_CONSOLE, 0, R.string.m_console);
+        m.add(0, M_USB, 0, R.string.m_usb);
+        m.add(0, M_DISC, 0, R.string.m_disc);
+        if (session.hasShare()) m.add(0, M_SYNC, 0, R.string.m_sync_share);
+        m.add(0, M_LOG, 0, R.string.m_log);
         m.add(0, M_PIP, 0, R.string.m_pip);
         m.add(0, M_POWER, 0, R.string.m_power_button);
         m.add(0, M_RESET, 0, R.string.m_reset);
@@ -472,15 +510,53 @@ public final class VmActivity extends Activity implements VmSession.Listener,
             case M_SHOT:
                 screenshot();
                 break;
-            case M_SAVE:
-                Toast.makeText(this, R.string.msg_saving_state, Toast.LENGTH_SHORT).show();
-                session.saveState(STATE_TAG);
+            case M_SNAPSHOTS:
+                startActivity(SnapshotsActivity.intent(this, vm.id));
                 break;
-            case M_LOAD:
-                session.loadState(STATE_TAG);
+            case M_CONSOLE:
+                startActivity(ConsoleActivity.intent(this, vm.id));
+                break;
+            case M_USB:
+                usbDevices.show();
+                break;
+            case M_PASTE:
+                paste();
+                break;
+            case M_ZOOM_RESET:
+                display.resetZoom();
+                break;
+            case M_DISC:
+                showDiscDialog();
+                break;
+            case M_SYNC:
+                confirmSyncShare();
+                break;
+            case M_LOG:
+                startActivity(LogActivity.intent(this, vm.id));
                 break;
             case M_CAD:
                 display.chord(Keymap.CTRL, Keymap.ALT, Keymap.DELETE);
+                break;
+            case M_K_ALT_TAB:
+                display.chord(Keymap.ALT, Keymap.TAB);
+                break;
+            case M_K_ALT_F4:
+                display.chord(Keymap.ALT, Keymap.fkey(4));
+                break;
+            case M_K_WIN:
+                display.chord(Keymap.WIN);
+                break;
+            case M_K_CTRL_ESC:
+                display.chord(Keymap.CTRL, Keymap.ESC);
+                break;
+            case M_K_CTRL_ALT_F1:
+                display.chord(Keymap.CTRL, Keymap.ALT, Keymap.fkey(1));
+                break;
+            case M_K_CTRL_ALT_F2:
+                display.chord(Keymap.CTRL, Keymap.ALT, Keymap.fkey(2));
+                break;
+            case M_K_CTRL_ALT_F7:
+                display.chord(Keymap.CTRL, Keymap.ALT, Keymap.fkey(7));
                 break;
             case M_PIP:
                 enterPip();
@@ -524,6 +600,112 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         vm.inputMode = mode;
         display.setInputMode(mode);
         store.save(vm);
+        if (VmConfig.INPUT_MOUSE.equals(mode)) {
+            Toast.makeText(this, R.string.msg_mouse_captured, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ------------------------------------------------------------------ disc, shared folder
+
+    /** Runs a slow session call off the UI thread and reports how it went. */
+    private void background(String name, VmTask task, String success, int failure) {
+        new Thread(() -> {
+            String error = null;
+            try {
+                task.run();
+            } catch (Exception e) {
+                error = String.valueOf(e.getMessage());
+            }
+            final String err = error;
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, err == null ? success : getString(failure, err),
+                        Toast.LENGTH_LONG).show();
+            });
+        }, name).start();
+    }
+
+    private interface VmTask {
+        void run() throws Exception;
+    }
+
+    private void showDiscDialog() {
+        String current = !vm.cdLabel.isEmpty() ? vm.cdLabel
+                : vm.hasCd() ? getString(R.string.disc_unnamed) : null;
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(R.string.m_disc)
+                .setMessage(current == null ? getString(R.string.disc_empty)
+                        : getString(R.string.disc_current, current))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.disc_insert, (d, w) -> startActivityForResult(
+                        new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DISC));
+        if (current != null) {
+            b.setNeutralButton(R.string.disc_eject, (d, w) -> background("vm-disc",
+                    () -> session.ejectDisc(), getString(R.string.disc_ejected),
+                    R.string.disc_failed));
+        }
+        b.show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_DISC || resultCode != RESULT_OK || data == null
+                || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        try {
+            // Kept across restarts: the next start boots with the same disc in the drive.
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+            // The disc still works for this run.
+        }
+        String name = com.ccs.maple.qemu.QemuCommandBuilder.displayName(this, uri);
+        background("vm-disc", () -> session.insertDisc(uri, name),
+                getString(R.string.disc_inserted, name), R.string.disc_failed);
+    }
+
+    private void confirmSyncShare() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.m_sync_share)
+                .setMessage(R.string.share_sync_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.m_sync_share, (d, w) -> {
+                    Toast.makeText(this, R.string.share_sync_running, Toast.LENGTH_SHORT).show();
+                    background("vm-share", () -> session.syncShare(),
+                            getString(R.string.share_sync_done), R.string.share_sync_error);
+                })
+                .show();
+    }
+
+    /** Types the clipboard's text into the guest. */
+    private void paste() {
+        if (display.isPasting()) {
+            display.cancelPaste();
+            return;
+        }
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        ClipData clip = cm != null ? cm.getPrimaryClip() : null;
+        CharSequence text = clip != null && clip.getItemCount() > 0
+                ? clip.getItemAt(0).coerceToText(this) : null;
+        if (text == null || text.length() == 0) {
+            Toast.makeText(this, R.string.paste_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean cut = text.length() > PASTE_LIMIT;
+        if (cut) text = text.subSequence(0, PASTE_LIMIT);
+        Toast.makeText(this, getString(cut ? R.string.paste_started_cut
+                : R.string.paste_started, text.length()), Toast.LENGTH_SHORT).show();
+        display.pasteText(text, (typed, skipped) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (skipped > 0) {
+                Toast.makeText(this, getString(R.string.paste_skipped, skipped),
+                        Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void setScaling(String mode) {
@@ -612,13 +794,50 @@ public final class VmActivity extends Activity implements VmSession.Listener,
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_UP && code == swallowKeyUp) {
+            swallowKeyUp = 0;
+            return true;
+        }
+        // Shortcuts for a physical keyboard, which has no other way out of a captured mouse.
+        if (display != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.isCtrlPressed() && event.isAltPressed() && !inPip
+                && (code == KeyEvent.KEYCODE_G || code == KeyEvent.KEYCODE_M
+                || code == KeyEvent.KEYCODE_EQUALS || code == KeyEvent.KEYCODE_MINUS
+                || code == KeyEvent.KEYCODE_0)) {
+            if (code == KeyEvent.KEYCODE_EQUALS) {
+                display.releaseModifiers();
+                display.zoomBy(1.25f);
+            } else if (code == KeyEvent.KEYCODE_MINUS) {
+                display.releaseModifiers();
+                display.zoomBy(0.8f);
+            } else if (code == KeyEvent.KEYCODE_0) {
+                display.releaseModifiers();
+                display.resetZoom();
+            } else if (event.getRepeatCount() == 0) {
+                display.releaseModifiers();
+                if (code == KeyEvent.KEYCODE_M) {
+                    showMenu(menuButton);
+                } else {
+                    setInput(VmConfig.INPUT_MOUSE.equals(vm.inputMode)
+                            ? VmConfig.INPUT_TRACKPAD : VmConfig.INPUT_MOUSE);
+                }
+            }
+            swallowKeyUp = code;
+            return true;
+        }
         if (display != null && display.handleKey(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
     @Override
     @SuppressWarnings("deprecation")
+    @android.annotation.SuppressLint("GestureBackNavigation") // Android 12 and older only
     public void onBackPressed() {
+        onBack();
+    }
+
+    private void onBack() {
         if (!inPip && menuButton != null) showMenu(menuButton);
     }
 }

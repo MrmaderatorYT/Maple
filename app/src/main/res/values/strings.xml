@@ -107,17 +107,14 @@
     <string name="creating_disk">Creating disk…</string>
     <string name="inspecting">Reading image…</string>
     <string name="detected">Detected %1$s, %2$s, %3$s</string>
-    <string name="share_hint">Choose a folder on the phone. Its files are copied into the VM when it starts and appear there as a USB drive (up to 480 MB). If writing is allowed, files the VM creates or changes are copied back when it shuts down. Files deleted in the VM stay on the phone.</string>
+    <string name="share_hint">Choose a folder on the phone. The VM sees it as a USB drive (FAT32; single files up to 4 GB). The folder is copied when the VM starts, and only again after it changes on the phone. If writing is allowed, files the VM creates or changes are copied back when it shuts down. Files deleted in the VM stay on the phone.</string>
 
     <string name="err_name">Give the VM a name</string>
     <string name="err_ram">Enter between 16 and 16384 MB</string>
     <string name="err_forwards">Use entries like tcp:2222:22 with phone ports from 1024 to 65535</string>
     <string name="err_disk_size">Enter a size between 1 and 2048 GB</string>
     <string name="err_share_path">Maple could not get access to that folder. Choose another one.</string>
-    <string name="share_copying">Copying the shared folder into the VM…</string>
-    <string name="share_too_large">The shared folder is larger than %1$s, the limit for a shared drive. The VM starts without it.</string>
     <string name="share_failed">Could not copy the shared folder: %1$s</string>
-    <string name="share_unavailable">The shared folder is not available for this start.</string>
     <string name="share_saved">Files copied back to the shared folder: %1$d</string>
     <string name="share_save_failed">These files could not be copied back to the shared folder: %1$s</string>
     <string name="err_no_persist">Access to this file will be lost after a restart; choose it again if the VM stops booting.</string>
@@ -132,7 +129,6 @@
     <string name="err_exit">The emulator exited with code %1$d</string>
     <string name="err_resume_failed">The suspended state could not be restored and was discarded. Start the VM again for a normal boot.</string>
     <string name="err_save_state">Could not save the state: %1$s</string>
-    <string name="err_load_state">Could not load the state: %1$s</string>
     <string name="err_not_running">The VM is not running</string>
     <string name="err_screenshot">Could not take a screenshot</string>
     <string name="err_pip">Picture-in-picture is not available on this device</string>
@@ -159,8 +155,6 @@
     <string name="m_unplug">Unplug network cable</string>
     <string name="m_plug">Plug in network cable</string>
     <string name="m_screenshot">Screenshot</string>
-    <string name="m_save_state">Save state</string>
-    <string name="m_load_state">Load saved state</string>
     <string name="m_pip">Picture-in-picture</string>
     <string name="m_power_button">Press power button</string>
     <string name="m_reset">Reset</string>
@@ -192,4 +186,78 @@
     <string name="note_heat_title">VM paused: phone too hot</string>
     <string name="note_heat_text">It resumes automatically once the phone has cooled down.</string>
     <string name="fgs_reason" translatable="false">Keeps user-started virtual machines (QEMU) running while the app is in the background.</string>
+
+    <!-- 0.2: snapshots, console, USB, export, paste, LAN access -->
+    <string name="m_paste">Paste text</string>
+    <string name="m_paste_stop">Stop pasting</string>
+    <string name="m_send_keys">Send keys</string>
+    <string name="m_snapshots">Snapshots</string>
+    <string name="m_console">Serial console</string>
+    <string name="m_usb">USB devices</string>
+    <string name="msg_mouse_captured">Mouse captured. Ctrl+Alt+G releases it, Ctrl+Alt+M opens the menu.</string>
+    <string name="paste_empty">The clipboard has no text.</string>
+    <string name="paste_started">Typing %1$d characters…</string>
+    <string name="paste_started_cut">Typing the first %1$d characters…</string>
+    <string name="paste_skipped">%1$d characters have no key on a US keyboard and were skipped.</string>
+    <string name="console_unavailable">This VM has no serial console. Turn it on in the VM settings and start the VM.</string>
+    <string name="console_title">Console · %1$s</string>
+    <string name="snap_title">Snapshots · %1$s</string>
+    <string name="snap_need_running">This VM uses an external disk image. Start the VM to manage its snapshots.</string>
+    <string name="snap_loading">Loading…</string>
+    <string name="snap_empty_running">No snapshots yet. A snapshot saves the whole VM (disk, memory and running programs) so that you can return to this moment later.</string>
+    <string name="snap_empty_stopped">No snapshots yet. Start the VM to take one.</string>
+    <string name="snap_failed">Snapshot failed</string>
+    <string name="snap_new">New snapshot</string>
+    <string name="snap_new_needs_running">Start the VM to take a snapshot.</string>
+    <string name="snap_new_hint">Name (letters, digits, dot, dash). The shared folder and USB devices are unplugged for a moment while the snapshot is saved.</string>
+    <string name="snap_bad_name">Give the snapshot a name made of letters or digits.</string>
+    <string name="snap_restore">Restore</string>
+    <string name="snap_restore_confirm">Go back to this snapshot? Everything done in the VM since then is lost.</string>
+    <string name="snap_restoring">Restoring…</string>
+    <string name="snap_delete_confirm">Delete this snapshot? This cannot be undone.</string>
+    <string name="snap_deleting">Deleting…</string>
+    <string name="usb_denied">Access to the USB device was not allowed.</string>
+    <string name="usb_unsupported">This phone does not support USB devices.</string>
+    <string name="usb_none">No USB devices are plugged into the phone. Connect one with a USB-C or OTG adapter.</string>
+    <string name="usb_pick">Tap a device to give it to the VM or take it back</string>
+    <string name="usb_detached">%1$s is back on the phone.</string>
+    <string name="usb_attached">%1$s is now connected to the VM.</string>
+    <string name="usb_attach_failed">Could not connect the USB device: %1$s</string>
+    <string name="action_export">Export…</string>
+    <string name="action_import_vm">Import VM</string>
+    <string name="export_done">VM exported.</string>
+    <string name="import_done">VM imported.</string>
+    <string name="f_lan_access">Reachable from the local network</string>
+    <string name="lan_hint">Forwarded ports listen on this phone only. Turn this on to reach them from other devices on the same Wi-Fi. A real network bridge is not possible on Android without root.</string>
+    <string name="lan_no_network">The phone is not connected to a network.</string>
+    <string name="lan_addresses">Other devices connect to: %1$s, using the forwarded port (for example %1$s:2222).</string>
+    <string name="f_serial">Serial console</string>
+    <string name="serial_hint">Adds a serial port and a text terminal (VM menu → Serial console). On x86 Linux add console=ttyS0 to the kernel command line; ARM guests use it by default.</string>
+    <string name="share_skipped">Not shared (4 GB or larger): %1$s</string>
+    <string name="share_no_space">Not enough free storage to share the folder: %1$s needed. The VM starts without it.</string>
+    <string name="share_unreadable">Changes on the shared drive could not be read: %1$s</string>
+
+    <!-- 0.2: zoom, disc drive, share sync, log -->
+    <string name="m_zoom_reset">Reset zoom</string>
+    <string name="m_disc">Disc drive</string>
+    <string name="disc_current">In the drive: %1$s</string>
+    <string name="disc_unnamed">a disc image</string>
+    <string name="disc_empty">The drive is empty.</string>
+    <string name="disc_insert">Insert image…</string>
+    <string name="disc_eject">Eject</string>
+    <string name="disc_inserted">Inserted: %1$s</string>
+    <string name="disc_ejected">Disc ejected.</string>
+    <string name="disc_failed">Could not change the disc: %1$s</string>
+    <string name="cd_not_changeable">This VM has no CD drive that can change discs while it runs. Stop the VM and choose the image in its settings.</string>
+    <string name="m_sync_share">Sync shared folder</string>
+    <string name="share_sync_confirm">The shared drive is unplugged for a moment: files the VM changed are copied to the phone, the folder is read again, and the drive is plugged back in.\n\nFirst finish copying in the VM and safely remove (unmount) the drive there, or its latest changes may be lost.</string>
+    <string name="share_sync_running">Syncing the shared folder…</string>
+    <string name="share_sync_done">The shared folder is up to date.</string>
+    <string name="share_sync_failed">the shared drive could not be attached again</string>
+    <string name="share_sync_error">Could not sync the shared folder: %1$s</string>
+    <string name="m_log">QEMU log</string>
+    <string name="log_title">Log · %1$s</string>
+    <string name="log_copied">Copied</string>
+    <string name="action_share">Share</string>
+    <string name="action_copy">Copy</string>
 </resources>

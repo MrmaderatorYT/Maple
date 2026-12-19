@@ -1,17 +1,17 @@
 package com.ccs.maple.util;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -19,85 +19,103 @@ public class SharedFolderTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    @Test
-    public void scanListsNestedFilesWithRelativePaths() throws Exception {
-        File root = tmp.newFolder("shared");
-        Io.writeText(new File(root, "a.txt"), "hello");
-        File sub = new File(root, "docs/deep");
-        assertTrue(sub.mkdirs());
-        Io.writeText(new File(sub, "b.txt"), "world!");
+    private static Fat32Image.Node file(Fat32Image.Node parent, String name, long size,
+                                        long mtime) {
+        Fat32Image.Node n = new Fat32Image.Node(name, false, size, mtime, null);
+        parent.children.add(n);
+        return n;
+    }
 
-        Map<String, SharedFolder.Stamp> files = SharedFolder.scan(root);
+    private static Fat32Image.Node tree() {
+        Fat32Image.Node root = Fat32Image.Node.root();
+        file(root, "a.txt", 5, 1000);
+        Fat32Image.Node docs = new Fat32Image.Node("docs", true, 0, 0, null);
+        root.children.add(docs);
+        file(docs, "b.txt", 7, 2000);
+        return root;
+    }
 
-        assertEquals(Arrays.asList("a.txt", "docs/deep/b.txt"), new ArrayList<>(files.keySet()));
-        assertEquals(5, files.get("a.txt").size);
-        assertEquals(6, files.get("docs/deep/b.txt").size);
+    private static List<String> paths(List<Fat32Image.Entry> entries) {
+        List<String> out = new ArrayList<>();
+        for (Fat32Image.Entry e : entries) out.add(e.path);
+        return out;
     }
 
     @Test
-    public void changedReportsNewAndModifiedButNotUntouchedOrDeleted() throws Exception {
-        File root = tmp.newFolder("shared");
-        File kept = new File(root, "kept.txt");
-        File edited = new File(root, "edited.txt");
-        File removed = new File(root, "removed.txt");
-        Io.writeText(kept, "same");
-        Io.writeText(edited, "v1");
-        Io.writeText(removed, "bye");
-        assertTrue(kept.setLastModified(1_000_000_000_000L));
-        assertTrue(edited.setLastModified(1_000_000_000_000L));
-        Map<String, SharedFolder.Stamp> before = SharedFolder.scan(root);
+    public void signatureIsStableAndChangesWithTheFolder() {
+        String base = SharedFolder.signature(tree(), false);
+        assertEquals(base, SharedFolder.signature(tree(), false));
 
-        // What the guest does while the VM runs.
-        Io.writeText(edited, "version 2");
-        assertTrue(edited.setLastModified(1_000_000_060_000L));
-        assertTrue(removed.delete());
-        assertTrue(new File(root, "new").mkdir());
-        Io.writeText(new File(root, "new/created.txt"), "fresh");
+        Fat32Image.Node edited = tree();
+        edited.children.set(0, new Fat32Image.Node("a.txt", false, 5, 1001, null));
+        assertNotEquals("newer file", base, SharedFolder.signature(edited, false));
 
-        List<String> changed = SharedFolder.changed(before, SharedFolder.scan(root));
+        Fat32Image.Node added = tree();
+        file(added, "c.txt", 1, 1);
+        assertNotEquals("new file", base, SharedFolder.signature(added, false));
 
-        assertEquals(Arrays.asList("edited.txt", "new/created.txt"), changed);
+        // A drive built read-only has no room for the guest to write into.
+        assertNotEquals("write access", base, SharedFolder.signature(tree(), true));
     }
 
     @Test
-    public void sameSizeButNewTimeCountsAsChanged() throws Exception {
-        File root = tmp.newFolder("shared");
-        File f = new File(root, "f.bin");
-        Io.writeText(f, "abcd");
-        assertTrue(f.setLastModified(1_000_000_000_000L));
-        Map<String, SharedFolder.Stamp> before = SharedFolder.scan(root);
-        Io.writeText(f, "wxyz");
-        assertTrue(f.setLastModified(1_000_000_002_000L));
+    public void filesOf4GbOrMoreAreLeftOutAndReported() {
+        Fat32Image.Node root = tree();
+        file(root, "movie.mkv", 5L * 1024 * 1024 * 1024, 1);
+        file((Fat32Image.Node) root.children.get(1), "dump.raw", Fat32Image.MAX_FILE_SIZE + 1, 1);
+        file(root, "just-fits.bin", Fat32Image.MAX_FILE_SIZE, 1);
+        List<String> skipped = new ArrayList<>();
 
-        assertEquals(Collections.singletonList("f.bin"),
-                SharedFolder.changed(before, SharedFolder.scan(root)));
+        SharedFolder.dropOversized(root, "", skipped);
+
+        assertEquals(Arrays.asList("docs/dump.raw", "movie.mkv"), sorted(skipped));
+        assertEquals(12 + Fat32Image.MAX_FILE_SIZE, SharedFolder.totalSize(root));
+    }
+
+    private static List<String> sorted(List<String> in) {
+        List<String> out = new ArrayList<>(in);
+        java.util.Collections.sort(out);
+        return out;
     }
 
     @Test
-    public void snapshotRoundTripKeepsNamesWithSpaces() throws Exception {
-        File root = tmp.newFolder("shared");
-        assertTrue(new File(root, "My Documents").mkdir());
-        Io.writeText(new File(root, "My Documents/report final.txt"), "x");
-        Map<String, SharedFolder.Stamp> files = SharedFolder.scan(root);
+    public void changedReportsNewAndModifiedFilesOnly() throws Exception {
+        // A real image stands in for "the drive before the guest ran".
+        Fat32Image.Node root = tree();
+        File image = tmp.newFile("share.img");
+        List<Fat32Image.Entry> written = Fat32Image.create(image, root, 0, "MAPLE",
+                n -> new ByteArrayInputStream(new byte[(int) n.size]));
+        File snap = tmp.newFile("shared.snapshot");
+        SharedFolder.writeSnapshot(snap, written);
+        Map<String, long[]> before = SharedFolder.readSnapshot(snap);
+        assertEquals(2, before.size());
+
+        List<Fat32Image.Entry> now = new ArrayList<>();
+        Fat32Image.Entry a = written.get(0);
+        // Untouched, but the guest shows the name in another case.
+        now.add(new Fat32Image.Entry("A.TXT", false, a.size, a.date, a.time, 3));
+        // Same size, later write time.
+        now.add(new Fat32Image.Entry("docs/b.txt", false, 7, a.date, a.time + 1, 4));
+        now.add(new Fat32Image.Entry("docs", true, 0, 0, 0, 5));
+        now.add(new Fat32Image.Entry("docs/new from guest.txt", false, 3, 1, 1, 6));
+
+        assertEquals(Arrays.asList("docs/b.txt", "docs/new from guest.txt"),
+                paths(SharedFolder.changed(before, now)));
+    }
+
+    @Test
+    public void snapshotKeepsNamesWithSpacesAndUnicode() throws Exception {
+        Fat32Image.Node root = Fat32Image.Node.root();
+        file(root, "Мій звіт final.txt", 4, 5000);
+        File image = tmp.newFile("share.img");
+        List<Fat32Image.Entry> written = Fat32Image.create(image, root, 0, "MAPLE",
+                n -> new ByteArrayInputStream(new byte[(int) n.size]));
         File snap = tmp.newFile("shared.snapshot");
 
-        SharedFolder.writeSnapshot(snap, files);
-        Map<String, SharedFolder.Stamp> back = SharedFolder.readSnapshot(snap);
+        SharedFolder.writeSnapshot(snap, written);
+        Map<String, long[]> back = SharedFolder.readSnapshot(snap);
 
-        assertEquals(files.keySet(), back.keySet());
-        SharedFolder.Stamp a = files.get("My Documents/report final.txt");
-        assertTrue(a.same(back.get("My Documents/report final.txt")));
-        assertTrue(SharedFolder.changed(files, back).isEmpty());
-    }
-
-    @Test
-    public void rejectsNamesThatWouldEscapeTheFolder() {
-        assertTrue(SharedFolder.validName("notes.txt"));
-        assertTrue(SharedFolder.validName(".hidden"));
-        assertFalse(SharedFolder.validName(".."));
-        assertFalse(SharedFolder.validName("."));
-        assertFalse(SharedFolder.validName("a/b"));
-        assertFalse(SharedFolder.validName(""));
-        assertFalse(SharedFolder.validName(null));
+        assertTrue(back.containsKey("Мій звіт final.txt"));
+        assertTrue("nothing changed", SharedFolder.changed(back, written).isEmpty());
     }
 }

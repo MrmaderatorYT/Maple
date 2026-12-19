@@ -75,6 +75,9 @@ public final class EditVmActivity extends Activity {
     private CheckBox network;
     private EditText forwards;
     private CheckBox sound;
+    private CheckBox lanAccess;
+    private TextView lanInfo;
+    private CheckBox serialConsole;
     private TextView shareInfo;
     private CheckBox shareWritable;
     private Spinner profile;
@@ -187,6 +190,7 @@ public final class EditVmActivity extends Activity {
         scroll.addView(form, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
+        Insets.fit(scroll);
 
         section(R.string.sec_general);
         label(R.string.f_name);
@@ -281,7 +285,14 @@ public final class EditVmActivity extends Activity {
         label(R.string.f_forwards);
         forwards = edit(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         forwards.setHint("tcp:2222:22, tcp:8080:80");
+        lanAccess = check(R.string.f_lan_access);
+        lanInfo = label(R.string.lan_hint);
+        lanInfo.setPadding(0, 0, 0, 0);
+        lanAccess.setOnCheckedChangeListener((b, on) -> refreshLanInfo());
         sound = check(R.string.f_sound);
+        serialConsole = check(R.string.f_serial);
+        TextView serialHint = label(R.string.serial_hint);
+        serialHint.setPadding(0, 0, 0, 0);
 
         section(R.string.sec_share);
         shareInfo = info();
@@ -349,6 +360,9 @@ public final class EditVmActivity extends Activity {
         network.setChecked(vm.network);
         forwards.setText(String.join(", ", vm.portForwards));
         sound.setChecked(vm.sound);
+        lanAccess.setChecked(vm.lanAccess);
+        serialConsole.setChecked(vm.serialConsole);
+        refreshLanInfo();
         shareWritable.setChecked(vm.sharedWritable);
         bootCdFirst.setChecked(vm.bootCdFirst);
         refreshMedia();
@@ -419,6 +433,38 @@ public final class EditVmActivity extends Activity {
                 .show();
     }
 
+    /** Shows where other devices can reach the forwarded ports. */
+    private void refreshLanInfo() {
+        if (!lanAccess.isChecked()) {
+            lanInfo.setText(R.string.lan_hint);
+            return;
+        }
+        List<String> addresses = localAddresses();
+        lanInfo.setText(addresses.isEmpty() ? getString(R.string.lan_no_network)
+                : getString(R.string.lan_addresses, String.join(", ", addresses)));
+    }
+
+    /** IPv4 addresses of the network the phone is connected to. */
+    private List<String> localAddresses() {
+        List<String> out = new java.util.ArrayList<>();
+        try {
+            android.net.ConnectivityManager cm = getSystemService(
+                    android.net.ConnectivityManager.class);
+            android.net.Network net = cm.getActiveNetwork();
+            android.net.LinkProperties lp = net != null ? cm.getLinkProperties(net) : null;
+            if (lp != null) {
+                for (android.net.LinkAddress a : lp.getLinkAddresses()) {
+                    if (a.getAddress() instanceof java.net.Inet4Address) {
+                        out.add(a.getAddress().getHostAddress());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // no network information: the hint says so
+        }
+        return out;
+    }
+
     private void pickShare() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SHARE);
     }
@@ -434,6 +480,7 @@ public final class EditVmActivity extends Activity {
             }
         }
         vm.sharedUri = "";
+        SharedFolder.clear(store.dir(vm));
         refreshMedia();
     }
 
@@ -580,6 +627,8 @@ public final class EditVmActivity extends Activity {
         vm.portForwards.clear();
         vm.portForwards.addAll(fwd);
         vm.sound = sound.isChecked();
+        vm.lanAccess = lanAccess.isChecked();
+        vm.serialConsole = serialConsole.isChecked();
         vm.sharedWritable = shareWritable.isChecked();
         vm.bootCdFirst = bootCdFirst.isChecked();
         // The virtual hardware may have changed, so an old suspended state no longer fits.

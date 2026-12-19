@@ -11,7 +11,7 @@
 
 The binaries are executables named `lib*.so` so that Android extracts them to
 `nativeLibraryDir` and allows `exec()`. They link dynamically only against
-`libc`, `libm`, `libdl` and `libz`; everything else is static. They are stripped
+`libc`, `libm`, `libdl`, `liblog` and `libz`; everything else is static. They are stripped
 and 16 KB page-size compatible.
 
 ## Rebuild
@@ -42,6 +42,7 @@ All tarballs are SHA256-pinned in `build.sh`.
 | libffi | 3.8.1 | MIT | https://github.com/libffi/libffi/releases/download/v3.8.1/libffi-3.8.1.tar.gz |
 | PCRE2 | 10.49 | BSD-3-Clause | https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.bz2 |
 | proxy-libintl | 0.5 | LGPL-2.0-or-later | https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz |
+| libusb | 1.0.29 | LGPL-2.1-or-later | https://github.com/libusb/libusb/releases/download/v1.0.29/libusb-1.0.29.tar.bz2 |
 | libfdt (dtc) | 1.8.1 | BSD-2-Clause / GPL-2.0-or-later (dual) | https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz |
 | bionic setjmp | AOSP, via termux-packages | BSD-2-Clause | `patches/setjmp-aarch64/` |
 | zlib | NDK sysroot (dynamic, `libz.so`) | Zlib | — |
@@ -49,7 +50,7 @@ All tarballs are SHA256-pinned in `build.sh`.
 Checksum provenance: GLib and pixman match the checksum files published next to
 the tarballs; dtc matches kernel.org `sha256sums.asc`; QEMU matches the hash
 pinned by termux-packages (the detached `.sig` was not verified — no gpg on the
-build host). libffi, PCRE2, libslirp and proxy-libintl publish no checksum file;
+build host). libffi, PCRE2, libslirp, libusb and proxy-libintl publish no checksum file;
 their hashes are pinned from the first download (proxy-libintl matches the hash
 in GLib's own wrap file).
 

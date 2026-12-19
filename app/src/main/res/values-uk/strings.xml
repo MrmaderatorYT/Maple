@@ -105,17 +105,14 @@
     <string name="creating_disk">Створення диска…</string>
     <string name="inspecting">Читання образу…</string>
     <string name="detected">Визначено: %1$s, %2$s, %3$s</string>
-    <string name="share_hint">Виберіть теку на телефоні. Її файли копіюються у ВМ під час запуску й з\'являються там як USB-накопичувач (до 480 МБ). Якщо запис дозволено, файли, які ВМ створила чи змінила, копіюються назад після її вимкнення. Файли, видалені у ВМ, на телефоні лишаються.</string>
+    <string name="share_hint">Виберіть теку на телефоні. ВМ бачить її як USB-накопичувач (FAT32; окремі файли до 4 ГБ). Тека копіюється під час запуску ВМ, а надалі — лише після змін на телефоні. Якщо запис дозволено, файли, які ВМ створила чи змінила, копіюються назад після її вимкнення. Файли, видалені у ВМ, на телефоні лишаються.</string>
 
     <string name="err_name">Дайте ВМ назву</string>
     <string name="err_ram">Введіть від 16 до 16384 МБ</string>
     <string name="err_forwards">Використовуйте записи на кшталт tcp:2222:22 з портами телефона від 1024 до 65535</string>
     <string name="err_disk_size">Введіть розмір від 1 до 2048 ГБ</string>
     <string name="err_share_path">Maple не отримав доступу до цієї теки. Виберіть іншу.</string>
-    <string name="share_copying">Копіювання спільної теки у ВМ…</string>
-    <string name="share_too_large">Спільна тека більша за %1$s — це межа для спільного диска. ВМ запуститься без неї.</string>
     <string name="share_failed">Не вдалося скопіювати спільну теку: %1$s</string>
-    <string name="share_unavailable">Спільна тека недоступна для цього запуску.</string>
     <string name="share_saved">Файлів скопійовано назад у спільну теку: %1$d</string>
     <string name="share_save_failed">Ці файли не вдалося скопіювати назад у спільну теку: %1$s</string>
     <string name="err_no_persist">Доступ до цього файла буде втрачено після перезапуску; виберіть його знову, якщо ВМ перестане завантажуватися.</string>
@@ -130,7 +127,6 @@
     <string name="err_exit">Емулятор завершився з кодом %1$d</string>
     <string name="err_resume_failed">Збережений стан не вдалося відновити, його відкинуто. Запустіть ВМ ще раз для звичайного завантаження.</string>
     <string name="err_save_state">Не вдалося зберегти стан: %1$s</string>
-    <string name="err_load_state">Не вдалося завантажити стан: %1$s</string>
     <string name="err_not_running">ВМ не працює</string>
     <string name="err_screenshot">Не вдалося зробити знімок екрана</string>
     <string name="err_pip">Режим «картинка в картинці» недоступний на цьому пристрої</string>
@@ -157,8 +153,6 @@
     <string name="m_unplug">Від\'єднати мережевий кабель</string>
     <string name="m_plug">Під\'єднати мережевий кабель</string>
     <string name="m_screenshot">Знімок екрана</string>
-    <string name="m_save_state">Зберегти стан</string>
-    <string name="m_load_state">Завантажити збережений стан</string>
     <string name="m_pip">Картинка в картинці</string>
     <string name="m_power_button">Натиснути кнопку живлення</string>
     <string name="m_reset">Перезавантажити</string>
@@ -191,4 +185,78 @@
     <string name="note_battery_text">ВМ досі працює. Вимкніть її або під\'єднайте телефон до зарядки.</string>
     <string name="note_heat_title">ВМ на паузі: телефон перегрівся</string>
     <string name="note_heat_text">Вона продовжить роботу автоматично, коли телефон охолоне.</string>
+
+    <!-- 0.2: snapshots, console, USB, export, paste, LAN access -->
+    <string name="m_paste">Вставити текст</string>
+    <string name="m_paste_stop">Зупинити вставлення</string>
+    <string name="m_send_keys">Надіслати клавіші</string>
+    <string name="m_snapshots">Знімки стану</string>
+    <string name="m_console">Послідовна консоль</string>
+    <string name="m_usb">USB-пристрої</string>
+    <string name="msg_mouse_captured">Мишу захоплено. Ctrl+Alt+G відпускає її, Ctrl+Alt+M відкриває меню.</string>
+    <string name="paste_empty">У буфері обміну немає тексту.</string>
+    <string name="paste_started">Набирається символів: %1$d…</string>
+    <string name="paste_started_cut">Набираються перші символи: %1$d…</string>
+    <string name="paste_skipped">Пропущено символів, яких немає на клавіатурі US: %1$d.</string>
+    <string name="console_unavailable">Ця ВМ не має послідовної консолі. Увімкніть її в налаштуваннях ВМ і запустіть ВМ.</string>
+    <string name="console_title">Консоль · %1$s</string>
+    <string name="snap_title">Знімки · %1$s</string>
+    <string name="snap_need_running">Ця ВМ використовує зовнішній образ диска. Запустіть ВМ, щоб керувати знімками.</string>
+    <string name="snap_loading">Завантаження…</string>
+    <string name="snap_empty_running">Знімків ще немає. Знімок зберігає всю ВМ (диск, пам\'ять і запущені програми), щоб згодом можна було повернутися до цього моменту.</string>
+    <string name="snap_empty_stopped">Знімків ще немає. Запустіть ВМ, щоб зробити знімок.</string>
+    <string name="snap_failed">Не вдалося виконати дію зі знімком</string>
+    <string name="snap_new">Новий знімок</string>
+    <string name="snap_new_needs_running">Запустіть ВМ, щоб зробити знімок.</string>
+    <string name="snap_new_hint">Назва (літери, цифри, крапка, дефіс). Поки знімок зберігається, спільна тека й USB-пристрої на мить від\'єднуються.</string>
+    <string name="snap_bad_name">Дайте знімку назву з латинських літер або цифр.</string>
+    <string name="snap_restore">Відновити</string>
+    <string name="snap_restore_confirm">Повернутися до цього знімка? Усе, що зроблено у ВМ після нього, буде втрачено.</string>
+    <string name="snap_restoring">Відновлення…</string>
+    <string name="snap_delete_confirm">Видалити цей знімок? Цю дію не можна скасувати.</string>
+    <string name="snap_deleting">Видалення…</string>
+    <string name="usb_denied">Доступ до USB-пристрою не надано.</string>
+    <string name="usb_unsupported">Цей телефон не підтримує USB-пристрої.</string>
+    <string name="usb_none">До телефона не під\'єднано жодного USB-пристрою. Під\'єднайте його через USB-C або OTG-адаптер.</string>
+    <string name="usb_pick">Торкніться пристрою, щоб передати його ВМ або повернути</string>
+    <string name="usb_detached">%1$s знову на телефоні.</string>
+    <string name="usb_attached">%1$s під\'єднано до ВМ.</string>
+    <string name="usb_attach_failed">Не вдалося під\'єднати USB-пристрій: %1$s</string>
+    <string name="action_export">Експортувати…</string>
+    <string name="action_import_vm">Імпортувати ВМ</string>
+    <string name="export_done">ВМ експортовано.</string>
+    <string name="import_done">ВМ імпортовано.</string>
+    <string name="f_lan_access">Доступ із локальної мережі</string>
+    <string name="lan_hint">Переспрямовані порти слухають лише на цьому телефоні. Увімкніть, щоб діставатися до них з інших пристроїв у тій самій мережі Wi-Fi. Справжній мережевий міст на Android без root неможливий.</string>
+    <string name="lan_no_network">Телефон не під\'єднано до мережі.</string>
+    <string name="lan_addresses">Інші пристрої під\'єднуються до: %1$s, вказавши переспрямований порт (наприклад, %1$s:2222).</string>
+    <string name="f_serial">Послідовна консоль</string>
+    <string name="serial_hint">Додає послідовний порт і текстовий термінал (меню ВМ → Послідовна консоль). Для Linux на x86 додайте console=ttyS0 до параметрів ядра; гості ARM використовують її типово.</string>
+    <string name="share_skipped">Не передано (4 ГБ або більше): %1$s</string>
+    <string name="share_no_space">Бракує вільного місця для спільної теки: потрібно %1$s. ВМ запуститься без неї.</string>
+    <string name="share_unreadable">Не вдалося прочитати зміни на спільному диску: %1$s</string>
+
+    <!-- 0.2: zoom, disc drive, share sync, log -->
+    <string name="m_zoom_reset">Скинути масштаб</string>
+    <string name="m_disc">Дисковод</string>
+    <string name="disc_current">У дисководі: %1$s</string>
+    <string name="disc_unnamed">образ диска</string>
+    <string name="disc_empty">Дисковод порожній.</string>
+    <string name="disc_insert">Вставити образ…</string>
+    <string name="disc_eject">Витягти</string>
+    <string name="disc_inserted">Вставлено: %1$s</string>
+    <string name="disc_ejected">Диск витягнуто.</string>
+    <string name="disc_failed">Не вдалося змінити диск: %1$s</string>
+    <string name="cd_not_changeable">Ця ВМ не має дисковода, у якому можна міняти диск під час роботи. Зупиніть ВМ і виберіть образ у її налаштуваннях.</string>
+    <string name="m_sync_share">Синхронізувати спільну теку</string>
+    <string name="share_sync_confirm">Спільний диск на мить від\'єднується: файли, які змінила ВМ, копіюються на телефон, тека перечитується, і диск під\'єднується знову.\n\nСпершу завершіть копіювання у ВМ і безпечно вийміть (відмонтуйте) диск там, інакше останні зміни можуть загубитися.</string>
+    <string name="share_sync_running">Синхронізація спільної теки…</string>
+    <string name="share_sync_done">Спільна тека актуальна.</string>
+    <string name="share_sync_failed">спільний диск не вдалося під\'єднати знову</string>
+    <string name="share_sync_error">Не вдалося синхронізувати спільну теку: %1$s</string>
+    <string name="m_log">Журнал QEMU</string>
+    <string name="log_title">Журнал · %1$s</string>
+    <string name="log_copied">Скопійовано</string>
+    <string name="action_share">Поділитися</string>
+    <string name="action_copy">Копіювати</string>
 </resources>

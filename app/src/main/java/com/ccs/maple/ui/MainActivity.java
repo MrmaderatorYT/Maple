@@ -30,7 +30,9 @@ import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.QemuAssets;
 import com.ccs.maple.qemu.VmService;
 import com.ccs.maple.qemu.VmSession;
+import com.ccs.maple.util.Io;
 import com.ccs.maple.util.UtmImporter;
+import com.ccs.maple.util.VmArchive;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,6 +40,11 @@ import java.util.List;
 /** The list of virtual machines. */
 public final class MainActivity extends Activity {
     private static final int REQ_UTM = 10;
+    private static final int REQ_EXPORT = 11;
+    private static final int REQ_IMPORT = 12;
+
+    /** The VM waiting for the user to choose where its archive goes. */
+    private String exportVmId;
 
     private VmStore store;
     private final List<VmConfig> vms = new ArrayList<>();
@@ -63,6 +70,7 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         list.setEmptyView(empty);
         setContentView(root);
+        Insets.fit(root);
 
         adapter = new ArrayAdapter<VmConfig>(this, android.R.layout.simple_list_item_2,
                 android.R.id.text1, vms) {
@@ -170,8 +178,13 @@ public final class MainActivity extends Activity {
             m.add(0, 3, 0, R.string.action_edit);
             if (vm.hasSuspendState) m.add(0, 6, 0, R.string.action_discard_state);
         }
+        m.add(0, 7, 0, R.string.m_snapshots);
+        m.add(0, 9, 0, R.string.m_log);
         m.add(0, 4, 0, R.string.action_shortcut);
-        if (!running) m.add(0, 5, 0, R.string.action_delete);
+        if (!running) {
+            m.add(0, 8, 0, R.string.action_export);
+            m.add(0, 5, 0, R.string.action_delete);
+        }
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
@@ -204,6 +217,20 @@ public final class MainActivity extends Activity {
                     store.save(vm);
                     reload();
                     break;
+                case 7:
+                    startActivity(SnapshotsActivity.intent(this, vm.id));
+                    break;
+                case 9:
+                    startActivity(LogActivity.intent(this, vm.id));
+                    break;
+                case 8:
+                    exportVmId = vm.id;
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/octet-stream")
+                            .putExtra(Intent.EXTRA_TITLE, VmArchive.safeTitle(vm.name) + "."
+                                    + VmArchive.EXTENSION), REQ_EXPORT);
+                    break;
                 default:
                     break;
             }
@@ -234,6 +261,7 @@ public final class MainActivity extends Activity {
                 MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT);
         menu.add(0, 2, 0, R.string.action_library).setShowAsAction(
                 MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT);
+        menu.add(0, 5, 0, R.string.action_import_vm);
         menu.add(0, 3, 0, R.string.action_import_utm);
         menu.add(0, 4, 0, R.string.action_about);
         return true;
@@ -257,6 +285,10 @@ public final class MainActivity extends Activity {
                                 new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_UTM))
                         .show();
                 return true;
+            case 5:
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT);
+                return true;
             case 4:
                 new AlertDialog.Builder(this)
                         .setTitle(R.string.app_name)
@@ -272,10 +304,113 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_UTM && resultCode == RESULT_OK && data != null
-                && data.getData() != null) {
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == REQ_UTM) {
             importUtm(data.getData());
+        } else if (requestCode == REQ_EXPORT) {
+            exportVm(data.getData());
+        } else if (requestCode == REQ_IMPORT) {
+            importVm(data.getData());
         }
+    }
+
+    // ------------------------------------------------------------------ export / import
+
+    private interface Transfer {
+        void run(VmArchive.Progress progress) throws Exception;
+    }
+
+    /** Runs a long copy with a progress dialog that can be cancelled. */
+    @SuppressWarnings("deprecation")
+    private void transfer(int title, Transfer work, Runnable onDone, Runnable onFail) {
+        ProgressDialog pd = new ProgressDialog(this);
+        pd.setTitle(title);
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setProgressNumberFormat(null);
+        pd.setMax(1000);
+        pd.setIndeterminate(true);
+        pd.setCancelable(false);
+        final boolean[] cancelled = {false};
+        pd.setButton(ProgressDialog.BUTTON_NEGATIVE, getString(android.R.string.cancel),
+                (d, w) -> cancelled[0] = true);
+        pd.show();
+        VmArchive.Progress progress = new VmArchive.Progress() {
+            @Override
+            public void onProgress(long done, long total) {
+                runOnUiThread(() -> {
+                    if (total > 0) {
+                        pd.setIndeterminate(false);
+                        pd.setProgress((int) Math.min(1000, done * 1000 / total));
+                    }
+                    pd.setMessage(total > 0
+                            ? Io.humanSize(done) + " / " + Io.humanSize(total)
+                            : Io.humanSize(done));
+                });
+            }
+
+            @Override
+            public boolean cancelled() {
+                return cancelled[0];
+            }
+        };
+        new Thread(() -> {
+            String error = null;
+            try {
+                work.run(progress);
+            } catch (Exception e) {
+                error = e.getMessage() != null ? e.getMessage() : e.toString();
+            }
+            final String err = error;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                pd.dismiss();
+                if (err == null) {
+                    onDone.run();
+                } else {
+                    if (onFail != null) onFail.run();
+                    if (!cancelled[0]) {
+                        new AlertDialog.Builder(this).setTitle(title).setMessage(err)
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    }
+                }
+                reload();
+            });
+        }, "vm-transfer").start();
+    }
+
+    private void exportVm(Uri target) {
+        VmConfig vm = store.get(exportVmId);
+        exportVmId = null;
+        if (vm == null || VmService.isRunning(vm.id)) return;
+        transfer(R.string.action_export, progress -> {
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+                if (out == null) throw new java.io.IOException("cannot write the file");
+                VmArchive.exportVm(getApplicationContext(), store, vm, out, progress);
+            }
+        }, () -> Toast.makeText(this, R.string.export_done, Toast.LENGTH_LONG).show(), () -> {
+            // Do not leave half an archive behind.
+            try {
+                android.provider.DocumentsContract.deleteDocument(getContentResolver(), target);
+            } catch (Exception ignored) {
+                // the user can remove it by hand
+            }
+        });
+    }
+
+    private void importVm(Uri source) {
+        transfer(R.string.action_import_vm, progress -> {
+            long size = -1;
+            try (android.os.ParcelFileDescriptor pfd =
+                         getContentResolver().openFileDescriptor(source, "r")) {
+                if (pfd != null) size = pfd.getStatSize();
+            } catch (Exception ignored) {
+                // progress falls back to a byte counter
+            }
+            try (java.io.InputStream in = getContentResolver().openInputStream(source)) {
+                if (in == null) throw new java.io.IOException("cannot read the file");
+                VmArchive.importVm(getApplicationContext(), store, in, size, progress);
+            }
+        }, () -> Toast.makeText(this, R.string.import_done, Toast.LENGTH_LONG).show(), null);
     }
 
     @SuppressWarnings("deprecation")

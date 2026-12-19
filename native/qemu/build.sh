@@ -59,6 +59,11 @@ DTC_VER=1.8.1
 DTC_URL="https://www.kernel.org/pub/software/utils/dtc/dtc-${DTC_VER}.tar.xz"
 DTC_SHA=23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d
 
+# libusb, for passing USB devices of the phone to the guest (usb-host).
+LIBUSB_VER=1.0.29
+LIBUSB_URL="https://github.com/libusb/libusb/releases/download/v${LIBUSB_VER}/libusb-${LIBUSB_VER}.tar.bz2"
+LIBUSB_SHA=5977fc950f8d1395ccea9bd48c06b3f808fd3c2c961b44b0c2e6e29fc3a70a85
+
 # Host-side build tools installed into the private python venv.
 MESON_VER=1.12.1
 NINJA_VER=1.13.0
@@ -319,6 +324,7 @@ fetch "$PCRE2_URL"    "$PCRE2_SHA"
 fetch "$LIBSLIRP_URL" "$LIBSLIRP_SHA"
 fetch "$INTL_URL"     "$INTL_SHA" "proxy-libintl-${INTL_VER}.tar.gz"
 fetch "$DTC_URL"      "$DTC_SHA"
+fetch "$LIBUSB_URL"   "$LIBUSB_SHA"
 
 ###############################################################################
 # 2. Static dependencies
@@ -414,6 +420,16 @@ if step_done setjmp-aarch64 "$key"; then log "android-setjmp (cached)"; else
     step_mark setjmp-aarch64 "$key"
 fi
 
+# libusb without udev: Android has none, and Maple hands devices over as file
+# descriptors, so no hotplug monitor is needed.
+key="$(step_key libusb "$LIBUSB_VER")"
+if step_done libusb "$key"; then log "libusb $LIBUSB_VER (cached)"; else
+    log "libusb $LIBUSB_VER"
+    extract "libusb-${LIBUSB_VER}.tar.bz2" libusb
+    autotools_dep "$WORK/libusb" --disable-udev --disable-examples-build --disable-tests-build
+    step_mark libusb "$key"
+fi
+
 ###############################################################################
 # 3. QEMU
 ###############################################################################
@@ -477,7 +493,7 @@ QEMU_CONFIGURE_ARGS=(
     --disable-guest-agent
     --disable-linux-user
     --disable-bsd-user
-    --disable-libusb
+    --enable-libusb
     --disable-usb-redir
     --disable-selinux
     --disable-vnc-sasl
@@ -488,7 +504,7 @@ QEMU_CONFIGURE_ARGS=(
     --disable-modules
 )
 
-key="$(step_key qemu "$QEMU_VER" "$GLIB_KEY" "$PIXMAN_VER" "$LIBSLIRP_KEY" "$DTC_VER" \
+key="$(step_key qemu "$QEMU_VER" "$GLIB_KEY" "$PIXMAN_VER" "$LIBSLIRP_KEY" "$DTC_VER" "$LIBUSB_VER" \
         "${QEMU_CONFIGURE_ARGS[*]}" "$(step_key setjmp-aarch64 1)")"
 if step_done qemu "$key"; then log "QEMU $QEMU_VER (cached)"; else
     log "QEMU $QEMU_VER: extract + patch"

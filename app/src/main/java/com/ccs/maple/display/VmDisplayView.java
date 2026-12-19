@@ -38,6 +38,9 @@ import java.util.Set;
  * <li>Direct touch mode: the pointer jumps to the finger; tap clicks, long press right-clicks.</li>
  * <li>Mouse mode: a physical mouse is captured and drives the guest pointer directly.</li>
  * </ul>
+ *
+ * <p>In every mode a two-finger pinch zooms into the guest screen. Zoomed in, the picture
+ * follows the pointer; in direct touch mode two fingers drag it instead.
  */
 public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Callback,
         RfbClient.Listener {
@@ -78,7 +81,8 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
     private float pointerSpeed = 1f;
     private boolean highRefresh = true;
 
-    // View transform: view = guest * scale + offset
+    // View transform: view = guest * scale + offset (copied from the viewport)
+    private final Viewport viewport = new Viewport();
     private volatile float scaleX = 1f;
     private volatile float scaleY = 1f;
     private volatile float offX;
@@ -105,6 +109,13 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
     private boolean dragging;
     private boolean tapDrag;
     private boolean longPressFired;
+    private int twoFinger;
+    private float startSpan;
+    private float lastSpan;
+    private float startFocalX;
+    private float startFocalY;
+    private float lastFocalX;
+    private float lastFocalY;
     private int maxPointers;
     private long lastTapUp;
 
@@ -369,26 +380,45 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
     }
 
     private void computeTransform(int gw, int gh, int vw, int vh) {
-        float sx;
-        float sy;
-        boolean smooth = true;
-        if (VmConfig.SCALE_STRETCH.equals(scaling)) {
-            sx = vw / (float) gw;
-            sy = vh / (float) gh;
-        } else {
-            float fit = Math.min(vw / (float) gw, vh / (float) gh);
-            if (VmConfig.SCALE_INTEGER.equals(scaling) && fit >= 1f) {
-                fit = (float) Math.floor(fit);
-                smooth = false;
-            }
-            sx = fit;
-            sy = fit;
-        }
-        bitmapPaint.setFilterBitmap(smooth);
-        scaleX = sx;
-        scaleY = sy;
-        offX = (vw - gw * sx) / 2f;
-        offY = (vh - gh * sy) / 2f;
+        viewport.update(gw, gh, vw, vh, scaling);
+        applyViewport();
+    }
+
+    /** Copies the viewport's result into the fields the drawing and input code read. */
+    private void applyViewport() {
+        bitmapPaint.setFilterBitmap(viewport.smooth());
+        scaleX = viewport.scaleX();
+        scaleY = viewport.scaleY();
+        offX = viewport.offX();
+        offY = viewport.offY();
+    }
+
+    // ------------------------------------------------------------------ zoom
+
+    public boolean isZoomed() {
+        return viewport.zoomed();
+    }
+
+    public void resetZoom() {
+        viewport.reset();
+        applyViewport();
+        requestRender();
+    }
+
+    /** Zooms by {@code factor} around the guest pointer (for keyboard shortcuts). */
+    public void zoomBy(float factor) {
+        viewport.zoomAt(viewport.zoom() * factor, cx * scaleX + offX, cy * scaleY + offY);
+        viewport.reveal(cx, cy);
+        applyViewport();
+        requestRender();
+    }
+
+    /** While zoomed in, the picture follows the pointer unless the finger is the pointer. */
+    private void followPointer() {
+        if (!viewport.zoomed() || directTouch()) return;
+        viewport.reveal(cx, cy);
+        applyViewport();
+        requestRender();
     }
 
     private void drawHud(Canvas c) {
@@ -448,6 +478,7 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         cx = Math.max(0, Math.min(r.width() - 1, gx));
         cy = Math.max(0, Math.min(r.height() - 1, gy));
         r.pointer(Math.round(cx), Math.round(cy), buttons);
+        followPointer();
         if (cursor != null) requestRender();
     }
 
@@ -469,6 +500,7 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
             cx = Math.max(0, Math.min(r.width() - 1, cx + ix));
             cy = Math.max(0, Math.min(r.height() - 1, cy + iy));
             r.pointerRelative(ix, iy, buttons);
+            followPointer();
         }
     }
 
@@ -481,6 +513,13 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
     private void click(int mask) {
         setButton(mask, true);
         postDelayed(() -> setButton(mask, false), 40);
+    }
+
+    /** A mouse wheel reports how far it turned; fast spins arrive as several notches. */
+    private void wheelNotches(float amount) {
+        int notches = Math.max(1, Math.min(8, Math.round(Math.abs(amount))));
+        if (amount == 0) return;
+        for (int i = 0; i < notches; i++) wheel(amount > 0);
     }
 
     private void wheel(boolean up) {
@@ -532,6 +571,10 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
                 maxPointers = Math.max(maxPointers, ev.getPointerCount());
                 removeCallbacks(longPress);
                 lastScrollY = averageY(ev);
+                twoFinger = Viewport.GESTURE_UNDECIDED;
+                startSpan = lastSpan = span(ev);
+                startFocalX = lastFocalX = averageX(ev);
+                startFocalY = lastFocalY = lastScrollY;
                 if (dragging) {
                     setButton(BTN_LEFT, false);
                     dragging = false;
@@ -539,15 +582,45 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (ev.getPointerCount() >= 2) {
+                    float fx = averageX(ev);
                     float y = averageY(ev);
-                    scrollAcc += y - lastScrollY;
-                    lastScrollY = y;
-                    float step = 28 * density;
-                    while (Math.abs(scrollAcc) >= step) {
-                        wheel(scrollAcc > 0);
-                        scrollAcc -= Math.signum(scrollAcc) * step;
-                        moved = true;
+                    float span = span(ev);
+                    if (twoFinger == Viewport.GESTURE_UNDECIDED) {
+                        twoFinger = Viewport.classify(startSpan, span,
+                                (float) Math.hypot(fx - startFocalX, y - startFocalY), touchSlop);
                     }
+                    if (twoFinger == Viewport.GESTURE_PINCH) {
+                        // Zoom around the point between the fingers, and let that point drag
+                        // the picture along.
+                        moved = true;
+                        if (lastSpan > 1f) {
+                            viewport.zoomAt(viewport.zoom() * span / lastSpan, lastFocalX,
+                                    lastFocalY);
+                        }
+                        viewport.panBy(fx - lastFocalX, y - lastFocalY);
+                        applyViewport();
+                        requestRender();
+                    } else if (twoFinger == Viewport.GESTURE_DRAG) {
+                        if (direct && viewport.zoomed()) {
+                            // The finger is the pointer here, so two fingers move the picture.
+                            moved = true;
+                            viewport.panBy(fx - lastFocalX, y - lastFocalY);
+                            applyViewport();
+                            requestRender();
+                        } else {
+                            scrollAcc += y - lastScrollY;
+                            float step = 28 * density;
+                            while (Math.abs(scrollAcc) >= step) {
+                                wheel(scrollAcc > 0);
+                                scrollAcc -= Math.signum(scrollAcc) * step;
+                                moved = true;
+                            }
+                        }
+                    }
+                    lastScrollY = y;
+                    lastSpan = span;
+                    lastFocalX = fx;
+                    lastFocalY = y;
                 } else if (maxPointers == 1) {
                     float x = ev.getX();
                     float y = ev.getY();
@@ -605,6 +678,18 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         return true;
     }
 
+    private static float averageX(MotionEvent ev) {
+        float sum = 0;
+        for (int i = 0; i < ev.getPointerCount(); i++) sum += ev.getX(i);
+        return sum / ev.getPointerCount();
+    }
+
+    /** Distance between the first two fingers. */
+    private static float span(MotionEvent ev) {
+        if (ev.getPointerCount() < 2) return 0;
+        return (float) Math.hypot(ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1));
+    }
+
     private static float averageY(MotionEvent ev) {
         float sum = 0;
         for (int i = 0; i < ev.getPointerCount(); i++) sum += ev.getY(i);
@@ -626,8 +711,7 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         RfbClient r = rfb;
         if (r == null) return true;
         if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-            float v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            if (v != 0) wheel(v > 0);
+            wheelNotches(ev.getAxisValue(MotionEvent.AXIS_VSCROLL));
             return true;
         }
         buttons = mouseButtons(ev);
@@ -652,8 +736,7 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
     public boolean onCapturedPointerEvent(MotionEvent ev) {
         if (rfb == null) return true;
         if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-            float v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            if (v != 0) wheel(v > 0);
+            wheelNotches(ev.getAxisValue(MotionEvent.AXIS_VSCROLL));
             return true;
         }
         int b = mouseButtons(ev);
@@ -679,6 +762,11 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         RfbClient r = rfb;
         if (r == null) return false;
         int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            // Some devices report the right mouse button as Back; the click itself already
+            // reached the guest as a button event.
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_VOLUME_UP
                 || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
             return false;
@@ -756,6 +844,90 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         }
     }
 
+    /** Result of {@link #pasteText}. */
+    public interface PasteCallback {
+        /** {@code skipped} characters have no key on a US keyboard and were left out. */
+        void onPasteDone(int typed, int skipped);
+    }
+
+    private volatile Thread pasteThread;
+
+    public boolean isPasting() {
+        return pasteThread != null;
+    }
+
+    public void cancelPaste() {
+        Thread t = pasteThread;
+        if (t != null) t.interrupt();
+    }
+
+    /**
+     * Types {@code text} into the guest key by key. A real keyboard cannot be faster than the
+     * guest polls it, so the keys are paced; a long text takes a while.
+     */
+    public void pasteText(CharSequence text, PasteCallback done) {
+        final RfbClient r = rfb;
+        if (r == null || text == null || pasteThread != null) return;
+        final String s = text.toString().replace("\r\n", "\n").replace('\r', '\n');
+        Thread t = new Thread(() -> {
+            KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+            int typed = 0;
+            int skipped = 0;
+            try {
+                for (int i = 0; i < s.length() && rfb == r; i++) {
+                    char ch = s.charAt(i);
+                    KeyEvent[] events;
+                    if (ch == '\n') {
+                        events = new KeyEvent[]{
+                                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER),
+                                new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)};
+                    } else if (ch == '\t') {
+                        events = new KeyEvent[]{
+                                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB),
+                                new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)};
+                    } else {
+                        events = kcm.getEvents(new char[]{ch});
+                    }
+                    if (events == null || events.length == 0) {
+                        skipped++;
+                        continue;
+                    }
+                    for (KeyEvent e : events) {
+                        int q = Keymap.qnum(e.getKeyCode());
+                        if (q == 0) continue;
+                        r.key(q, e.getAction() == KeyEvent.ACTION_DOWN);
+                        Thread.sleep(12);
+                    }
+                    typed++;
+                }
+            } catch (InterruptedException ignored) {
+                // cancelled: make sure no modifier stays held down
+                r.key(Keymap.SHIFT, false);
+            }
+            pasteThread = null;
+            final int t1 = typed;
+            final int s1 = skipped;
+            if (done != null) post(() -> done.onPasteDone(t1, s1));
+        }, "vm-paste");
+        pasteThread = t;
+        t.start();
+    }
+
+    /** Lets go of the modifier keys in the guest (after an app shortcut used them). */
+    public void releaseModifiers() {
+        RfbClient r = rfb;
+        if (r == null) return;
+        for (int q : new int[]{Keymap.CTRL, Keymap.ALT, Keymap.SHIFT, Keymap.WIN, 0x9d, 0xb8,
+                0x36, 0xdc}) {
+            r.key(q, false);
+        }
+    }
+
+    /** True while a physical mouse is captured by this view. */
+    public boolean capturesPointer() {
+        return hasPointerCapture();
+    }
+
     @Override
     public boolean onCheckIsTextEditor() {
         return true;
@@ -763,9 +935,10 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        // TYPE_NULL asks the keyboard app for plain key presses. With a text type, it takes
+        // some keys of a physical keyboard for itself and hands them back later as text, so
+        // fast typing arrives out of order.
+        outAttrs.inputType = InputType.TYPE_NULL;
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_ACTION_NONE;
         return new BaseInputConnection(this, false) {

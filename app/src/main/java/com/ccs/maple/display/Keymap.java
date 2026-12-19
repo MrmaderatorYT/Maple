@@ -157,6 +157,10 @@ public final class Keymap {
                 return 0xb5;
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
                 return 0x9c;
+            case KeyEvent.KEYCODE_NUMPAD_EQUALS:
+                return 0x0d;
+            case KeyEvent.KEYCODE_NUMPAD_COMMA:
+                return 0x33;
             default:
                 return 0;
         }

@@ -9,11 +9,9 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.view.Display;
 
-import com.ccs.maple.R;
 import com.ccs.maple.model.OsType;
 import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.util.Io;
-import com.ccs.maple.util.SharedFolder;
 
 import java.io.File;
 import java.io.IOException;
@@ -38,6 +36,12 @@ public final class QemuCommandBuilder {
         public final List<String> warnings = new ArrayList<>();
         public String vncSocket;
         public String qmpSocket;
+        /** Unix socket of the guest's serial port, or null when the VM has none. */
+        public String serialSocket;
+        /** USB bus for input devices and for low/full-speed devices. */
+        public String usbBus;
+        /** USB bus for storage and other high-speed devices. */
+        public String storageUsbBus;
         public int cpus;
         public boolean relativePointer;
         public boolean resumesSavedState;
@@ -101,6 +105,11 @@ public final class QemuCommandBuilder {
         String shortId = vm.id.replace("-", "").substring(0, 10);
         r.vncSocket = new File(run, shortId + ".v").getAbsolutePath();
         r.qmpSocket = new File(run, shortId + ".q").getAbsolutePath();
+        if (vm.serialConsole) {
+            r.serialSocket = new File(run, shortId + ".s").getAbsolutePath();
+            //noinspection ResultOfMethodCallIgnored
+            new File(r.serialSocket).delete();
+        }
         //noinspection ResultOfMethodCallIgnored
         new File(r.vncSocket).delete();
         //noinspection ResultOfMethodCallIgnored
@@ -146,10 +155,16 @@ public final class QemuCommandBuilder {
         storage(arm);
         network(arm);
         sound();
+        serial();
         extras(arm);
+        r.usbBus = usbBus;
+        r.storageUsbBus = storageUsbBus;
 
         if (vm.hasSuspendState) {
             add("-loadvm", VmConfig.SUSPEND_TAG);
+            r.resumesSavedState = true;
+        } else if (!vm.bootSnapshot.isEmpty()) {
+            add("-loadvm", vm.bootSnapshot);
             r.resumesSavedState = true;
         }
         return r;
@@ -266,7 +281,9 @@ public final class QemuCommandBuilder {
             usbBus = "usb.0";
             storageUsbBus = "ehci.0";
         } else {
-            add("-device", "qemu-xhci,id=usb");
+            // Extra ports: the shared drive and passed-through USB devices are plugged in
+            // while the VM runs.
+            add("-device", "qemu-xhci,id=usb,p2=8,p3=8");
             usbBus = "usb.0";
             storageUsbBus = "usb.0";
         }
@@ -384,6 +401,10 @@ public final class QemuCommandBuilder {
                         + extra);
                 add("-device", "ide-cd,drive=cd0,bus=ide.1,bootindex=" + cdBoot);
             }
+        } else if (!arm) {
+            // An empty CD drive, so that a disc can be inserted while the VM runs.
+            add("-drive", "if=none,id=cd0,media=cdrom");
+            add("-device", "ide-cd,drive=cd0,bus=ide.1");
         }
     }
 
@@ -460,8 +481,10 @@ public final class QemuCommandBuilder {
                 r.warnings.add("Port " + host + " is busy; forward " + f + " skipped");
                 continue;
             }
-            net.append(",hostfwd=").append(p[0]).append("::").append(host).append("-:")
-                    .append(p[2]);
+            // Without LAN access the port only listens on the phone itself.
+            net.append(",hostfwd=").append(p[0]).append(':')
+                    .append(vm.lanAccess ? "" : "127.0.0.1").append(':').append(host)
+                    .append("-:").append(p[2]);
         }
         add("-netdev", net.toString());
         String model = nicModel(arm);
@@ -494,22 +517,17 @@ public final class QemuCommandBuilder {
         }
     }
 
-    // ---------------------------------------------------------------- shared folder, helpers
+    // ---------------------------------------------------------------- serial, helpers
+
+    private void serial() {
+        if (r.serialSocket == null) return;
+        add("-chardev", "socket,id=ser0,path=" + esc(r.serialSocket) + ",server=on,wait=off");
+        add("-serial", "chardev:ser0");
+    }
 
     private void extras(boolean arm) throws IOException {
-        if (!vm.sharedUri.isEmpty() && vm.os != OsType.DOS) {
-            // VmSession mirrors the picked folder into this private directory before start.
-            File dir = SharedFolder.stagingDir(vmDir);
-            if (dir.isDirectory()) {
-                String fat = vm.sharedWritable ? "fat:rw:" : "fat:";
-                add("-drive", "if=none,id=share0,format=raw"
-                        + (vm.sharedWritable ? "" : ",read-only=on")
-                        + ",file=" + fat + esc(dir.getAbsolutePath()));
-                add("-device", "usb-storage,drive=share0,removable=on,bus=" + storageUsbBus);
-            } else {
-                r.warnings.add(ctx.getString(R.string.share_unavailable));
-            }
-        }
+        // The shared folder is not on the command line: VmSession plugs it in as a USB stick
+        // once the VM runs, so that it never becomes part of a saved state.
         if (vm.win11Helper && vm.os == OsType.WIN_11) {
             File dir = new File(vmDir, "win11-helper");
             //noinspection ResultOfMethodCallIgnored

@@ -1,0 +1,23 @@
+usb-host: skip device discovery on Android
+
+Android apps cannot scan /dev/bus/usb or open a uevent netlink socket, so
+libusb_init() fails unless discovery is turned off. Maple passes devices as
+file descriptors (hostdevice=/dev/fdset/N).
+
+--- a/hw/usb/host-libusb.c	2026-11-27 00:41:56
++++ b/hw/usb/host-libusb.c	2026-11-27 00:41:56
+@@ -293,6 +293,14 @@
+     if (ctx) {
+         return 0;
+     }
++#if defined(__ANDROID__) && LIBUSB_API_VERSION >= 0x01000108
++    /*
++     * Android apps may not enumerate /dev/bus/usb or listen for uevents; without
++     * this option libusb_init() fails. Devices arrive as file descriptors obtained
++     * from UsbManager and are opened through the "hostdevice" property.
++     */
++    libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
++#endif
+     rc = libusb_init(&ctx);
+     if (rc != 0) {
+         return -1;
