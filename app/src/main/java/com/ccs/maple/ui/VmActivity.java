@@ -24,6 +24,7 @@ import android.util.Rational;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
+import android.view.MotionEvent;
 import android.view.SubMenu;
 import android.view.View;
 import android.view.ViewGroup;
@@ -40,13 +41,18 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.ccs.maple.R;
+import com.ccs.maple.display.GamepadInput;
+import com.ccs.maple.display.InputMapper;
 import com.ccs.maple.display.Keymap;
 import com.ccs.maple.display.VmDisplayView;
 import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.VmService;
 import com.ccs.maple.qemu.VmSession;
+import com.ccs.maple.util.Thumbnail;
+import com.ccs.maple.work.Jobs;
 
+import java.io.File;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -63,6 +69,7 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     private static final String EXTRA_ID = "vm";
     /** Longest text "Paste" will type; a keyboard is slow, so more would take minutes. */
     private static final int PASTE_LIMIT = 5000;
+    private static final int THUMBNAIL_EVERY_S = 15;
 
     public static Intent intent(Context c, String vmId) {
         // A distinct data URI per VM gives every running VM its own entry in Recents.
@@ -82,14 +89,23 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     private HorizontalScrollView keysScroll;
     private final Map<Integer, Button> stickyButtons = new HashMap<>();
     private boolean errorShown;
+    private boolean resumed;
     private boolean inPip;
     private UsbDevices usbDevices;
+    private InputMapper mapper;
+    private GamepadInput gamepad;
+    private PadController pad;
+    /** The latest small picture of the screen that has not been stored yet. */
+    private Bitmap thumbnail;
+    private int ticks;
     private int swallowKeyUp;
 
     private final Runnable hudTick = new Runnable() {
         @Override
         public void run() {
             updateHud();
+            // In case the guest switches itself off: then there is no screen left to copy.
+            if (++ticks % THUMBNAIL_EVERY_S == 0) takeThumbnail();
             ui.postDelayed(this, 1000);
         }
     };
@@ -105,6 +121,12 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         vm = store.get(id);
         if (vm == null) {
             Toast.makeText(this, R.string.err_vm_missing, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        if (Jobs.forVm(vm.id) != null) {
+            // Opened from a shortcut while the VM is being exported or copied.
+            Toast.makeText(this, R.string.err_vm_busy, Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -188,6 +210,11 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         mlp.setMargins(0, dp(6), dp(6), 0);
         stage.addView(menu, mlp);
 
+        mapper = new InputMapper(display);
+        gamepad = new GamepadInput(display, mapper, vm.gamepad);
+        pad = new PadController(this, vm, stage, mapper, () -> store.save(vm));
+        pad.setVisible(vm.showPad);
+
         root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0,
                 1f));
 
@@ -263,13 +290,22 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         hideSystemBars();
         ui.post(hudTick);
+        showSuspendError();
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
         ui.removeCallbacks(hudTick);
+        if (session != null) {
+            releaseInput();
+            pad.finishEditing();
+            takeThumbnail();
+            storeThumbnail();
+        }
         super.onPause();
     }
 
@@ -289,6 +325,29 @@ public final class VmActivity extends Activity implements VmSession.Listener,
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        else if (session != null) releaseInput();
+    }
+
+    /** Lets go of keys whose release this screen may never hear about. */
+    private void releaseInput() {
+        gamepad.reset();
+        mapper.releaseAll();
+    }
+
+    private void takeThumbnail() {
+        Bitmap b = display.thumbnail(Thumbnail.WIDTH);
+        if (b != null) thumbnail = b;
+    }
+
+    private void storeThumbnail() {
+        Bitmap b = thumbnail;
+        thumbnail = null;
+        if (b == null) return;
+        File dir = store.dir(vm);
+        new Thread(() -> {
+            Thumbnail.save(dir, b);
+            VmService.notifyChanged(); // the list shows it
+        }, "vm-thumbnail").start();
     }
 
     private void hideSystemBars() {
@@ -320,17 +379,21 @@ public final class VmActivity extends Activity implements VmSession.Listener,
                 case RUNNING:
                     showStatus(null);
                     connectDisplay();
+                    showSuspendError();
                     break;
                 case PAUSED:
                     showStatus(getString((s.pauseMask() & VmSession.PAUSE_THERMAL) != 0
                             ? R.string.status_paused_heat : R.string.status_paused));
                     connectDisplay();
+                    showSuspendError();
                     break;
                 case STOPPING:
+                    takeThumbnail();
                     showStatus(getString(vm.suspendOnStop ? R.string.status_saving
                             : R.string.status_stopping));
                     break;
                 case STOPPED:
+                    storeThumbnail();
                     display.disconnect();
                     String err = s.lastError();
                     if (err != null && !errorShown) {
@@ -350,6 +413,11 @@ public final class VmActivity extends Activity implements VmSession.Listener,
                     break;
             }
         });
+    }
+
+    /** Reports a failed "suspend and stop", if the user is looking at this screen. */
+    private void showSuspendError() {
+        if (resumed && session != null) SuspendErrorDialog.showIfAny(this, session);
     }
 
     @Override
@@ -422,7 +490,8 @@ public final class VmActivity extends Activity implements VmSession.Listener,
             M_SC_FIT = 30, M_SC_STRETCH = 31, M_SC_INT = 32,
             M_K_ALT_TAB = 40, M_K_ALT_F4 = 41, M_K_WIN = 42, M_K_CTRL_ESC = 43,
             M_K_CTRL_ALT_F1 = 44, M_K_CTRL_ALT_F2 = 45, M_K_CTRL_ALT_F7 = 46,
-            M_ZOOM_RESET = 50, M_DISC = 51, M_SYNC = 52, M_LOG = 53;
+            M_ZOOM_RESET = 50, M_DISC = 51, M_SYNC = 52, M_LOG = 53,
+            M_PAD_SHOW = 60, M_PAD_EDIT = 61, M_GAMEPAD = 62;
     private static final int REQ_DISC = 1;
 
     private void showMenu(View anchor) {
@@ -457,6 +526,10 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         sc.add(2, M_SC_INT, 0, R.string.scale_integer)
                 .setChecked(VmConfig.SCALE_INTEGER.equals(vm.scaling));
         sc.setGroupCheckable(2, true, true);
+        SubMenu buttons = m.addSubMenu(R.string.m_buttons);
+        buttons.add(0, M_PAD_SHOW, 0, vm.showPad ? R.string.m_pad_hide : R.string.m_pad_show);
+        buttons.add(0, M_PAD_EDIT, 0, R.string.m_pad_edit);
+        buttons.add(0, M_GAMEPAD, 0, R.string.m_gamepad);
         if (display.isZoomed()) m.add(0, M_ZOOM_RESET, 0, R.string.m_zoom_reset);
         m.add(0, M_HUD, 0, vm.showHud ? R.string.m_hide_hud : R.string.m_show_hud);
         m.add(0, M_PAUSE, 0, paused ? R.string.m_resume : R.string.m_pause);
@@ -491,6 +564,19 @@ public final class VmActivity extends Activity implements VmSession.Listener,
                 vm.showKeys = !vm.showKeys;
                 keysScroll.setVisibility(vm.showKeys ? View.VISIBLE : View.GONE);
                 store.save(vm);
+                break;
+            case M_PAD_SHOW:
+                vm.showPad = !vm.showPad;
+                pad.setVisible(vm.showPad);
+                store.save(vm);
+                break;
+            case M_PAD_EDIT:
+                vm.showPad = true;
+                pad.setVisible(true);
+                pad.startEditing();
+                break;
+            case M_GAMEPAD:
+                GamepadDialog.show(this, vm, () -> store.save(vm));
                 break;
             case M_HUD:
                 vm.showHud = !vm.showHud;
@@ -787,6 +873,7 @@ public final class VmActivity extends Activity implements VmSession.Listener,
         inPip = pip;
         menuButton.setVisibility(pip ? View.GONE : View.VISIBLE);
         keysScroll.setVisibility(!pip && vm.showKeys ? View.VISIBLE : View.GONE);
+        pad.setVisible(!pip && vm.showPad);
         if (pip) display.setHud(false, null, null);
     }
 
@@ -826,8 +913,15 @@ public final class VmActivity extends Activity implements VmSession.Listener,
             swallowKeyUp = code;
             return true;
         }
+        if (gamepad != null && gamepad.onKey(event)) return true;
         if (display != null && display.handleKey(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gamepad != null && gamepad.onMotion(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override

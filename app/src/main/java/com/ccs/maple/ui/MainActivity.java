@@ -3,7 +3,7 @@ package com.ccs.maple.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
@@ -12,13 +12,19 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.TextView;
@@ -30,63 +36,93 @@ import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.QemuAssets;
 import com.ccs.maple.qemu.VmService;
 import com.ccs.maple.qemu.VmSession;
-import com.ccs.maple.util.Io;
+import com.ccs.maple.util.DiskInfo;
+import com.ccs.maple.util.SharedFolder;
+import com.ccs.maple.util.Sizes;
 import com.ccs.maple.util.UtmImporter;
 import com.ccs.maple.util.VmArchive;
+import com.ccs.maple.util.VmCloner;
+import com.ccs.maple.work.Job;
+import com.ccs.maple.work.Jobs;
 
-import java.util.ArrayList;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
 
 /** The list of virtual machines. */
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements Jobs.Listener {
     private static final int REQ_UTM = 10;
     private static final int REQ_EXPORT = 11;
     private static final int REQ_IMPORT = 12;
 
     /** The VM waiting for the user to choose where its archive goes. */
     private String exportVmId;
+    private static final String KEEP_EXPORT = "export";
+    private static final long REFRESH_MS = 30000;
+    private static boolean leftoversChecked;
 
     private VmStore store;
-    private final List<VmConfig> vms = new ArrayList<>();
-    private ArrayAdapter<VmConfig> adapter;
+    private VmListAdapter adapter;
+    private TextView banner;
     private final Runnable onChange = this::reload;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    /** Keeps "on for 5 min" and the size of the disks current. */
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            reload();
+            ui.postDelayed(this, REFRESH_MS);
+        }
+    };
+    private boolean resumed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new VmStore(this);
+        if (savedInstanceState != null) exportVmId = savedInstanceState.getString(KEEP_EXPORT);
 
-        FrameLayout root = new FrameLayout(this);
+        removeLeftovers();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        float density = getResources().getDisplayMetrics().density;
+        int pad = (int) (32 * density);
+        int gap = (int) (12 * density);
+        banner = new TextView(this);
+        banner.setTextSize(14);
+        banner.setTextColor(getColor(R.color.state_on));
+        banner.setPadding((int) (18 * density), gap, (int) (18 * density), gap / 2);
+        root.addView(banner);
+        FrameLayout content = new FrameLayout(this);
         ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDrawSelectorOnTop(true);
+        list.setPadding(0, gap / 2, 0, gap);
+        list.setClipToPadding(false);
         TextView empty = new TextView(this);
         empty.setText(R.string.empty_list);
         empty.setGravity(Gravity.CENTER);
         empty.setTextSize(16);
-        int pad = (int) (32 * getResources().getDisplayMetrics().density);
         empty.setPadding(pad, pad, pad, pad);
-        root.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        content.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(empty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        content.addView(empty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         list.setEmptyView(empty);
+        root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                0, 1f));
         setContentView(root);
         Insets.fit(root);
 
-        adapter = new ArrayAdapter<VmConfig>(this, android.R.layout.simple_list_item_2,
-                android.R.id.text1, vms) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                View v = super.getView(position, convertView, parent);
-                VmConfig vm = vms.get(position);
-                ((TextView) v.findViewById(android.R.id.text1)).setText(vm.name);
-                ((TextView) v.findViewById(android.R.id.text2)).setText(subtitle(vm));
-                return v;
-            }
-        };
+        adapter = new VmListAdapter(this, store, this::showItemMenu);
         list.setAdapter(adapter);
-        list.setOnItemClickListener((p, v, pos, id) -> open(vms.get(pos)));
+        list.setOnItemClickListener((p, v, pos, id) -> open(adapter.getItem(pos)));
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            showItemMenu(v, vms.get(pos));
+            showItemMenu(v, adapter.getItem(pos));
             return true;
         });
 
@@ -98,54 +134,87 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        // This screen may be recreated while the user is choosing the file.
+        out.putString(KEEP_EXPORT, exportVmId);
+    }
+
+    /** Deletes what is left of copies that were cut short because the app was killed. */
+    private void removeLeftovers() {
+        if (leftoversChecked) return;
+        leftoversChecked = true;
+        // Looked up here, before any new copy can have been started in this process.
+        List<String> ids = store.incomplete();
+        if (ids.isEmpty()) return;
+        new Thread(() -> {
+            for (String id : ids) store.delete(id);
+        }, "vm-leftovers").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        adapter.close();
+        super.onDestroy();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         VmService.addChangeListener(onChange);
-        reload();
+        Jobs.addListener(this);
+        tick.run();
+        releaseFolders();
+    }
+
+    /** Gives back access to shared folders of VMs that are gone or use another folder now. */
+    private void releaseFolders() {
+        // The editor may hold a folder that has been picked but not saved yet.
+        if (!EditVmActivity.isOpen()) SharedFolder.releaseUnused(this, store);
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
+        ui.removeCallbacks(tick);
+        Jobs.removeListener(this);
         VmService.removeChangeListener(onChange);
         super.onPause();
     }
 
     private void reload() {
-        vms.clear();
-        vms.addAll(store.list());
+        if (isDestroyed()) return;
+        adapter.setVms(store.list());
+        int on = 0;
+        for (VmSession s : VmService.all()) {
+            if (s.isAlive()) on++;
+        }
+        banner.setVisibility(on > 0 ? View.VISIBLE : View.GONE);
+        if (on > 0) banner.setText(getResources().getQuantityString(R.plurals.vms_on, on, on));
+        // A VM stopped from this list goes on running if its state could not be saved.
+        if (resumed) {
+            for (VmSession s : VmService.all()) SuspendErrorDialog.showIfAny(this, s);
+        }
+    }
+
+    @Override
+    public void onJobsChanged() {
         adapter.notifyDataSetChanged();
     }
 
-    private String subtitle(VmConfig vm) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(getString(vm.os.labelRes)).append(" · ")
-                .append(vm.isArm() ? "ARM64" : "x86-64").append(" · ")
-                .append(vm.ramMb).append(" MB");
-        VmSession s = VmService.get(vm.id);
-        if (s != null && s.isAlive()) {
-            sb.append(" · ").append(stateLabel(s.state()));
-        } else if (vm.hasSuspendState) {
-            sb.append(" · ").append(getString(R.string.state_suspended));
-        }
-        return sb.toString();
-    }
-
-    private String stateLabel(VmSession.State st) {
-        switch (st) {
-            case STARTING:
-                return getString(R.string.state_starting);
-            case RUNNING:
-                return getString(R.string.state_running);
-            case PAUSED:
-                return getString(R.string.state_paused);
-            case STOPPING:
-                return getString(R.string.state_stopping);
-            default:
-                return getString(R.string.state_stopped);
-        }
+    @Override
+    public boolean onJobFinished(Job job) {
+        reload();
+        return JobMessages.show(this, job);
     }
 
     private void open(VmConfig vm) {
+        Job job = Jobs.forVm(vm.id);
+        if (job != null) {
+            showBusy(vm, job);
+            return;
+        }
         if (!QemuAssets.binariesPresent(this)) {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.err_no_qemu_title)
@@ -167,11 +236,27 @@ public final class MainActivity extends Activity {
                 vm.id));
     }
 
+    /** While a VM is being copied, all that can be done with it is to stop the copying. */
+    private void showBusy(VmConfig vm, Job job) {
+        new AlertDialog.Builder(this)
+                .setTitle(vm.name)
+                .setMessage(getString(R.string.vm_job_running, job.title))
+                .setPositiveButton(R.string.action_wait, null)
+                .setNegativeButton(R.string.action_cancel_job, (d, w) -> Jobs.cancel(job))
+                .show();
+    }
+
     private void showItemMenu(View anchor, VmConfig vm) {
+        Job job = Jobs.forVm(vm.id);
+        if (job != null) {
+            showBusy(vm, job);
+            return;
+        }
         boolean running = VmService.isRunning(vm.id);
-        PopupMenu pm = new PopupMenu(this, anchor);
+        PopupMenu pm = new PopupMenu(this, anchor, Gravity.END);
         Menu m = pm.getMenu();
         m.add(0, 1, 0, running ? R.string.action_open : R.string.action_start);
+        m.add(0, 10, 0, R.string.action_details);
         if (running) {
             m.add(0, 2, 0, R.string.action_stop);
         } else {
@@ -182,6 +267,8 @@ public final class MainActivity extends Activity {
         m.add(0, 9, 0, R.string.m_log);
         m.add(0, 4, 0, R.string.action_shortcut);
         if (!running) {
+            if (vm.hasInternalDisk()) m.add(0, 11, 0, R.string.action_grow_disk);
+            m.add(0, 12, 0, R.string.action_clone);
             m.add(0, 8, 0, R.string.action_export);
             m.add(0, 5, 0, R.string.action_delete);
         }
@@ -208,6 +295,7 @@ public final class MainActivity extends Activity {
                             .setNegativeButton(android.R.string.cancel, null)
                             .setPositiveButton(R.string.action_delete, (d, w) -> {
                                 store.delete(vm.id);
+                                releaseFolders();
                                 reload();
                             })
                             .show();
@@ -222,6 +310,15 @@ public final class MainActivity extends Activity {
                     break;
                 case 9:
                     startActivity(LogActivity.intent(this, vm.id));
+                    break;
+                case 10:
+                    VmDetails.show(this, store, vm);
+                    break;
+                case 11:
+                    askDiskGrowth(vm);
+                    break;
+                case 12:
+                    confirmClone(vm);
                     break;
                 case 8:
                     exportVmId = vm.id;
@@ -314,127 +411,150 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ export / import
+    // ------------------------------------------------------------------ copies and disks
 
-    private interface Transfer {
-        void run(VmArchive.Progress progress) throws Exception;
-    }
-
-    /** Runs a long copy with a progress dialog that can be cancelled. */
-    @SuppressWarnings("deprecation")
-    private void transfer(int title, Transfer work, Runnable onDone, Runnable onFail) {
-        ProgressDialog pd = new ProgressDialog(this);
-        pd.setTitle(title);
-        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        pd.setProgressNumberFormat(null);
-        pd.setMax(1000);
-        pd.setIndeterminate(true);
-        pd.setCancelable(false);
-        final boolean[] cancelled = {false};
-        pd.setButton(ProgressDialog.BUTTON_NEGATIVE, getString(android.R.string.cancel),
-                (d, w) -> cancelled[0] = true);
-        pd.show();
-        VmArchive.Progress progress = new VmArchive.Progress() {
+    /** Reports a job's progress in the form the copying code expects. */
+    private static VmArchive.Progress progress(Job job) {
+        return new VmArchive.Progress() {
             @Override
             public void onProgress(long done, long total) {
-                runOnUiThread(() -> {
-                    if (total > 0) {
-                        pd.setIndeterminate(false);
-                        pd.setProgress((int) Math.min(1000, done * 1000 / total));
-                    }
-                    pd.setMessage(total > 0
-                            ? Io.humanSize(done) + " / " + Io.humanSize(total)
-                            : Io.humanSize(done));
-                });
+                job.progress(null, done, total);
             }
 
             @Override
             public boolean cancelled() {
-                return cancelled[0];
+                return job.cancelled();
             }
         };
-        new Thread(() -> {
-            String error = null;
-            try {
-                work.run(progress);
-            } catch (Exception e) {
-                error = e.getMessage() != null ? e.getMessage() : e.toString();
-            }
-            final String err = error;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                pd.dismiss();
-                if (err == null) {
-                    onDone.run();
-                } else {
-                    if (onFail != null) onFail.run();
-                    if (!cancelled[0]) {
-                        new AlertDialog.Builder(this).setTitle(title).setMessage(err)
-                                .setPositiveButton(android.R.string.ok, null).show();
-                    }
-                }
-                reload();
-            });
-        }, "vm-transfer").start();
+    }
+
+    /**
+     * True if nothing else uses the VM's files. Checked again when a dialog or a file picker has
+     * been answered, because the VM may have been started meanwhile.
+     */
+    private boolean idle(VmConfig vm) {
+        if (vm != null && !VmService.isRunning(vm.id) && Jobs.forVm(vm.id) == null) return true;
+        Toast.makeText(this, R.string.err_vm_busy, Toast.LENGTH_LONG).show();
+        return false;
     }
 
     private void exportVm(Uri target) {
         VmConfig vm = store.get(exportVmId);
         exportVmId = null;
-        if (vm == null || VmService.isRunning(vm.id)) return;
-        transfer(R.string.action_export, progress -> {
-            try (java.io.OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
-                if (out == null) throw new java.io.IOException("cannot write the file");
-                VmArchive.exportVm(getApplicationContext(), store, vm, out, progress);
-            }
-        }, () -> Toast.makeText(this, R.string.export_done, Toast.LENGTH_LONG).show(), () -> {
-            // Do not leave half an archive behind.
-            try {
-                android.provider.DocumentsContract.deleteDocument(getContentResolver(), target);
-            } catch (Exception ignored) {
-                // the user can remove it by hand
-            }
-        });
+        if (!idle(vm)) return;
+        Context app = getApplicationContext();
+        Jobs.start(this, getString(R.string.job_export, vm.name), vm.id,
+                getString(R.string.export_done), job -> {
+                    boolean ok = false;
+                    try (OutputStream out = app.getContentResolver().openOutputStream(target,
+                            "wt")) {
+                        if (out == null) throw new IOException("cannot write the file");
+                        VmArchive.exportVm(app, new VmStore(app), vm, out, progress(job));
+                        ok = true;
+                    } finally {
+                        // Do not leave half an archive behind.
+                        if (!ok) deleteDocument(app, target);
+                    }
+                });
+    }
+
+    private static void deleteDocument(Context c, Uri document) {
+        try {
+            DocumentsContract.deleteDocument(c.getContentResolver(), document);
+        } catch (Exception ignored) {
+            // the user can remove it by hand
+        }
     }
 
     private void importVm(Uri source) {
-        transfer(R.string.action_import_vm, progress -> {
-            long size = -1;
-            try (android.os.ParcelFileDescriptor pfd =
-                         getContentResolver().openFileDescriptor(source, "r")) {
-                if (pfd != null) size = pfd.getStatSize();
-            } catch (Exception ignored) {
-                // progress falls back to a byte counter
-            }
-            try (java.io.InputStream in = getContentResolver().openInputStream(source)) {
-                if (in == null) throw new java.io.IOException("cannot read the file");
-                VmArchive.importVm(getApplicationContext(), store, in, size, progress);
-            }
-        }, () -> Toast.makeText(this, R.string.import_done, Toast.LENGTH_LONG).show(), null);
+        Context app = getApplicationContext();
+        Jobs.start(this, getString(R.string.action_import_vm), null,
+                getString(R.string.import_done), job -> {
+                    try (ParcelFileDescriptor pfd =
+                                 app.getContentResolver().openFileDescriptor(source, "r")) {
+                        if (pfd == null) throw new IOException("cannot read the file");
+                        try (InputStream in = new FileInputStream(pfd.getFileDescriptor())) {
+                            VmArchive.importVm(app, new VmStore(app), in, pfd.getStatSize(),
+                                    progress(job));
+                        }
+                    }
+                });
     }
 
-    @SuppressWarnings("deprecation")
     private void importUtm(Uri tree) {
-        ProgressDialog pd = ProgressDialog.show(this, null, getString(R.string.utm_importing),
-                true, false);
-        new Thread(() -> {
-            String error = null;
-            try {
-                UtmImporter.importBundle(getApplicationContext(), tree);
-            } catch (Exception e) {
-                error = e.getMessage() != null ? e.getMessage() : e.toString();
-            }
-            final String err = error;
-            runOnUiThread(() -> {
-                pd.dismiss();
-                if (err != null) {
-                    new AlertDialog.Builder(this).setTitle(R.string.action_import_utm)
-                            .setMessage(err).setPositiveButton(android.R.string.ok, null).show();
-                } else {
-                    Toast.makeText(this, R.string.utm_imported, Toast.LENGTH_SHORT).show();
-                }
-                reload();
-            });
-        }, "utm-import").start();
+        Context app = getApplicationContext();
+        Jobs.start(this, getString(R.string.action_import_utm), null,
+                getString(R.string.utm_imported),
+                job -> UtmImporter.importBundle(app, tree, progress(job)));
+    }
+
+    private void confirmClone(VmConfig vm) {
+        long size = vm.hasInternalDisk()
+                ? DiskInfo.usedBytes(new File(store.dir(vm), vm.diskFile)) : 0;
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.clone_title, vm.name))
+                .setMessage(vm.diskUri.isEmpty()
+                        ? getString(R.string.clone_text, Sizes.format(this, size))
+                        : getString(R.string.clone_text_external))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.action_clone, (d, w) -> {
+                    VmConfig now = store.get(vm.id);
+                    if (!idle(now)) return;
+                    Context app = getApplicationContext();
+                    Jobs.start(this, getString(R.string.job_clone, vm.name), vm.id,
+                            getString(R.string.clone_done, vm.name),
+                            job -> VmCloner.cloneVm(app, new VmStore(app), now, progress(job)));
+                })
+                .show();
+    }
+
+    private void askDiskGrowth(VmConfig vm) {
+        if (vm.hasSuspendState) {
+            // The saved state would bring the old size back.
+            new AlertDialog.Builder(this).setTitle(R.string.action_grow_disk)
+                    .setMessage(R.string.grow_suspended)
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        File disk = new File(store.dir(vm), vm.diskFile);
+        long size = DiskInfo.virtualSize(disk);
+        if (size < 0) {
+            Toast.makeText(this, R.string.grow_unsupported, Toast.LENGTH_LONG).show();
+            return;
+        }
+        long wholeGb = (size + (1L << 30) - 1) >> 30;
+        EditText gb = new EditText(this);
+        gb.setInputType(InputType.TYPE_CLASS_NUMBER);
+        gb.setText(String.valueOf(Math.min(2048, Math.max(wholeGb + 1, wholeGb * 2))));
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.grow_title, vm.name))
+                .setMessage(getString(R.string.grow_text, Sizes.format(this, size)))
+                .setView(InputField.inDialog(this, gb))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.action_grow, (d, w) -> {
+                    long target;
+                    try {
+                        target = Long.parseLong(gb.getText().toString().trim()) << 30;
+                    } catch (NumberFormatException e) {
+                        target = 0;
+                    }
+                    if (target <= size || target > 2048L << 30) {
+                        Toast.makeText(this, getString(R.string.err_grow_size,
+                                Sizes.format(this, size)), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    growDisk(vm, target);
+                })
+                .show();
+    }
+
+    private void growDisk(VmConfig vm, long bytes) {
+        VmConfig now = store.get(vm.id);
+        if (!idle(now) || now.hasSuspendState || !now.hasInternalDisk()) return;
+        File disk = new File(store.dir(now), now.diskFile);
+        Context app = getApplicationContext();
+        Jobs.start(this, getString(R.string.job_grow, vm.name), vm.id,
+                getString(R.string.grow_done, Sizes.format(this, bytes)),
+                job -> QemuAssets.resize(app, disk, bytes));
     }
 }

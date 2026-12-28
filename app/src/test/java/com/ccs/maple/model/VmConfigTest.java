@@ -46,8 +46,21 @@ public class VmConfigTest {
         a.suspendOnStop = true;
         a.hasSuspendState = true;
 
+        a.keepAwake = true;
+        a.showPad = true;
+        a.pad.add(new PadButton("Fire", "key:1d", -40, 90, 64));
+        a.gamepad.put("A", "mouse:1");
+        a.gamepad.put("B", "");
+
         VmConfig b = VmConfig.fromJson(a.toJson());
 
+        // Compared as a whole too, so that a field added later cannot be forgotten.
+        assertEquals(a.toJson().toString(), b.toJson().toString());
+        assertTrue(b.keepAwake);
+        assertTrue(b.showPad);
+        assertEquals(-40, b.pad.get(0).x);
+        assertEquals("Fire", b.pad.get(0).label);
+        assertEquals(a.gamepad, b.gamepad);
         assertEquals(a.id, b.id);
         assertEquals(a.name, b.name);
         assertEquals(a.arch, b.arch);

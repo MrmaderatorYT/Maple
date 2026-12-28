@@ -27,6 +27,7 @@ import com.ccs.maple.qemu.Snapshots;
 import com.ccs.maple.qemu.VmService;
 import com.ccs.maple.qemu.VmSession;
 import com.ccs.maple.util.Io;
+import com.ccs.maple.work.Jobs;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -157,6 +158,10 @@ public final class SnapshotsActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void run(int message, Job job, Runnable onSuccess) {
+        if (Jobs.forVm(vm.id) != null) {
+            Toast.makeText(this, R.string.err_vm_busy, Toast.LENGTH_LONG).show();
+            return;
+        }
         ProgressDialog pd = ProgressDialog.show(this, null, getString(message), true, false);
         worker.execute(() -> {
             String error;
@@ -206,15 +211,10 @@ public final class SnapshotsActivity extends Activity {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setText(new SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(new Date()));
-        input.selectAll();
-        FrameLayout wrap = new FrameLayout(this);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        wrap.setPadding(pad, pad / 2, pad, 0);
-        wrap.addView(input);
         new AlertDialog.Builder(this)
                 .setTitle(R.string.snap_new)
                 .setMessage(R.string.snap_new_hint)
-                .setView(wrap)
+                .setView(InputField.inDialog(this, input))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.action_save, (d, w) -> {
                     String tag = Snapshots.sanitizeTag(input.getText().toString());

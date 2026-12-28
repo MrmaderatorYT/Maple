@@ -94,6 +94,23 @@ public final class QemuCommandBuilder {
         return n;
     }
 
+    /**
+     * Describes the virtual hardware of {@code vm}. A saved state can only be loaded into the
+     * hardware it was taken on, so it stays usable exactly as long as this does not change.
+     * Everything {@link #build} turns into a guest-visible device has to be part of it; what
+     * only concerns the phone (name, input, scaling, port forwards, shared folder) must not be.
+     */
+    public static String hardwareKey(VmConfig vm) {
+        return String.join("\n", vm.arch, vm.os.name(), vm.isUefi() ? "uefi" : "bios",
+                "ram=" + vm.ramMb, "cpus=" + cpuCount(vm),
+                "disk=" + vm.diskFile + "|" + vm.diskUri,
+                "cd=" + vm.cdPath + "|" + vm.cdUri + "|" + vm.cdIsDiskImage,
+                "cdFirst=" + (vm.bootCdFirst && vm.hasCd()),
+                "net=" + vm.network, "sound=" + vm.sound, "serial=" + vm.serialConsole,
+                "screen=" + vm.displayWidth + "x" + vm.displayHeight,
+                "helper=" + (vm.win11Helper && vm.os == OsType.WIN_11));
+    }
+
     public Result build() throws IOException {
         boolean arm = vm.isArm();
         File share = QemuAssets.ensureShare(ctx);

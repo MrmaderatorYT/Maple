@@ -1,7 +1,10 @@
 package com.ccs.maple.util;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Rule;
@@ -117,5 +120,90 @@ public class SharedFolderTest {
 
         assertTrue(back.containsKey("Мій звіт final.txt"));
         assertTrue("nothing changed", SharedFolder.changed(back, written).isEmpty());
+    }
+
+    @Test
+    public void namesWithLineBreaksSurviveTheRecords() throws Exception {
+        Fat32Image.Node root = Fat32Image.Node.root();
+        file(root, "two\nlines.txt", 4, 5000);
+        File image = tmp.newFile("share.img");
+        List<Fat32Image.Entry> written = Fat32Image.create(image, root, 0, "MAPLE",
+                n -> new ByteArrayInputStream(new byte[(int) n.size]));
+        File snap = tmp.newFile("shared.snapshot");
+        SharedFolder.writeSnapshot(snap, written);
+        assertTrue(SharedFolder.changed(SharedFolder.readSnapshot(snap), written).isEmpty());
+
+        File phone = tmp.newFile("shared.phone");
+        SharedFolder.writeOrigin(phone, new SharedFolder.Origin("content://t", true,
+                SharedFolder.stamps(root)));
+        assertFalse(SharedFolder.changedOnPhone(SharedFolder.readOrigin(phone).files,
+                SharedFolder.stamps(root), "two\nlines.txt"));
+    }
+
+    @Test
+    public void originRemembersFolderAccessAndFiles() throws Exception {
+        File f = tmp.newFile("shared.phone");
+        SharedFolder.writeOrigin(f, new SharedFolder.Origin("content://docs/tree/a%2Fb", true,
+                SharedFolder.stamps(tree())));
+
+        SharedFolder.Origin back = SharedFolder.readOrigin(f);
+
+        assertEquals("content://docs/tree/a%2Fb", back.tree);
+        assertTrue(back.writable);
+        assertEquals(2, back.files.size());
+        assertArrayEquals(new long[]{7, 2000}, back.files.get("docs/b.txt"));
+    }
+
+    @Test
+    public void imagesOfOlderVersionsHaveNoOrigin() throws Exception {
+        assertNull(SharedFolder.readOrigin(new File(tmp.getRoot(), "missing")));
+        assertNull(SharedFolder.readOrigin(tmp.newFile("empty")));
+    }
+
+    @Test
+    public void guestMayOnlyReplacePhoneFilesItHasSeen() {
+        Map<String, long[]> then = SharedFolder.stamps(tree());
+        assertFalse("untouched on the phone",
+                SharedFolder.changedOnPhone(then, SharedFolder.stamps(tree()), "a.txt"));
+        assertFalse("same file, other case",
+                SharedFolder.changedOnPhone(then, SharedFolder.stamps(tree()), "DOCS/B.TXT"));
+
+        Fat32Image.Node edited = tree();
+        edited.children.set(0, new Fat32Image.Node("a.txt", false, 5, 1001, null));
+        file(edited, "new.txt", 3, 1);
+        Map<String, long[]> now = SharedFolder.stamps(edited);
+        assertTrue("edited on the phone", SharedFolder.changedOnPhone(then, now, "a.txt"));
+        assertTrue("same new name on both sides",
+                SharedFolder.changedOnPhone(then, now, "New.txt"));
+        assertFalse("other files", SharedFolder.changedOnPhone(then, now, "docs/b.txt"));
+
+        assertFalse("deleted on the phone: nothing to destroy", SharedFolder.changedOnPhone(then,
+                SharedFolder.stamps(Fat32Image.Node.root()), "a.txt"));
+    }
+
+    @Test
+    public void filesTooLargeForTheDriveCountAsUnseen() {
+        Fat32Image.Node onPhone = tree();
+        file(onPhone, "disk.iso", Fat32Image.MAX_FILE_SIZE + 1, 1);
+        Fat32Image.Node onDrive = tree();
+        file(onDrive, "disk.iso", Fat32Image.MAX_FILE_SIZE + 1, 1);
+        SharedFolder.dropOversized(onDrive, "", new ArrayList<>());
+
+        assertTrue(SharedFolder.changedOnPhone(SharedFolder.stamps(onDrive),
+                SharedFolder.stamps(onPhone), "disk.iso"));
+    }
+
+    @Test
+    public void conflictNamesKeepTheExtensionAndAreFree() {
+        String t = "2026-01-31 14-05";
+        assertEquals("report (VM 2026-01-31 14-05).txt",
+                SharedFolder.conflictName("report.txt", t, Arrays.asList("report.txt")));
+        assertEquals("report (VM 2026-01-31 14-05 2).txt",
+                SharedFolder.conflictName("report.txt", t,
+                        Arrays.asList("REPORT (vm 2026-01-31 14-05).TXT")));
+        assertEquals("Makefile (VM 2026-01-31 14-05)",
+                SharedFolder.conflictName("Makefile", t, new ArrayList<>()));
+        assertEquals(".profile (VM 2026-01-31 14-05)",
+                SharedFolder.conflictName(".profile", t, new ArrayList<>()));
     }
 }

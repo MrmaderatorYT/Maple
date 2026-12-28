@@ -3,6 +3,7 @@ package com.ccs.maple.util;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.util.Xml;
 
@@ -13,10 +14,9 @@ import com.ccs.maple.model.VmStore;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -32,7 +32,8 @@ public final class UtmImporter {
     private UtmImporter() {
     }
 
-    public static VmConfig importBundle(Context c, Uri tree) throws Exception {
+    public static VmConfig importBundle(Context c, Uri tree, VmArchive.Progress progress)
+            throws Exception {
         String rootId = DocumentsContract.getTreeDocumentId(tree);
         Map<String, String[]> root = children(c, tree, rootId);
         String[] plist = root.get("config.plist");
@@ -107,19 +108,21 @@ public final class UtmImporter {
         if (diskName == null) throw new IOException("No disk image found in the bundle");
 
         VmStore store = new VmStore(c);
-        File dir = store.dir(vm);
+        File dir = store.dirForCopy(vm.id);
         String ext = diskName.contains(".") ? diskName.substring(diskName.lastIndexOf('.')) : "";
         vm.diskFile = "disk" + ext.toLowerCase(Locale.ROOT);
-        try (InputStream in = c.getContentResolver().openInputStream(
-                DocumentsContract.buildDocumentUriUsingTree(tree, images.get(diskName)[0]));
-             OutputStream out = new FileOutputStream(new File(dir, vm.diskFile))) {
-            if (in == null) throw new IOException("Cannot read " + diskName);
-            Io.copy(in, out);
+        vm.name = store.uniqueName(vm.name);
+        try (ParcelFileDescriptor pfd = c.getContentResolver().openFileDescriptor(
+                DocumentsContract.buildDocumentUriUsingTree(tree, images.get(diskName)[0]), "r")) {
+            if (pfd == null) throw new IOException("Cannot read " + diskName);
+            try (InputStream in = new FileInputStream(pfd.getFileDescriptor())) {
+                VmCloner.copySparse(in, new File(dir, vm.diskFile), pfd.getStatSize(), progress);
+            }
+            store.complete(vm);
         } catch (Exception e) {
             store.delete(vm.id);
             throw e;
         }
-        store.save(vm);
         return vm;
     }
 

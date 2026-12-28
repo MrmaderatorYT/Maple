@@ -65,7 +65,10 @@ public final class VmSession implements QmpClient.EventListener {
     private volatile String lastError;
     private volatile boolean resumedState;
     private volatile boolean stopRequested;
-    private long startedAt;
+    /** Why the last "suspend and stop" failed, until a screen has shown it. */
+    private String suspendError;
+    private volatile Thread monitor;
+    private volatile long startedAt;
 
     // Devices plugged in while the VM runs (never part of a saved state).
     private final Object plugLock = new Object();
@@ -137,6 +140,27 @@ public final class VmSession implements QmpClient.EventListener {
         return vcpuLoad;
     }
 
+    /** How long the VM has been switched on, in milliseconds; 0 while it is off. */
+    public long uptimeMs() {
+        return isAlive() && startedAt > 0 ? SystemClock.elapsedRealtime() - startedAt : 0;
+    }
+
+    /** The memory QEMU takes up on the phone right now, in bytes; 0 if not known. */
+    public long memoryBytes() {
+        int child = pid;
+        if (child <= 0) return 0;
+        try {
+            for (String line : Io.readText(new File("/proc/" + child + "/status")).split("\n")) {
+                if (line.startsWith("VmRSS:")) {
+                    return Long.parseLong(line.replaceAll("[^0-9]", "")) * 1024;
+                }
+            }
+        } catch (IOException | NumberFormatException ignored) {
+            // the process has just ended
+        }
+        return 0;
+    }
+
     public String lastError() {
         return lastError;
     }
@@ -153,10 +177,42 @@ public final class VmSession implements QmpClient.EventListener {
         listeners.remove(l);
     }
 
+    private final Object stateLock = new Object();
+
     private void setState(State s) {
-        state = s;
+        synchronized (stateLock) {
+            state = s;
+        }
+        announceState();
+    }
+
+    /** Changes the state only if it is still {@code from}; QEMU may have exited meanwhile. */
+    private boolean setStateIf(State from, State to) {
+        synchronized (stateLock) {
+            if (state != from) return false;
+            state = to;
+        }
+        announceState();
+        return true;
+    }
+
+    private void announceState() {
         for (Listener l : listeners) l.onVmStateChanged(this);
         VmService.notifyChanged();
+    }
+
+    /**
+     * The reason why "suspend and stop" failed and the VM was kept running, or null. Returned
+     * once, so that only one screen reports it.
+     */
+    public synchronized String takeSuspendError() {
+        String e = suspendError;
+        suspendError = null;
+        return e;
+    }
+
+    private synchronized void setSuspendError(String e) {
+        suspendError = e;
     }
 
     private void message(String text) {
@@ -169,8 +225,10 @@ public final class VmSession implements QmpClient.EventListener {
         if (state != State.STOPPED) return;
         stopRequested = false;
         lastError = null;
+        suspendError = null;
         pauseMask = 0;
         linkUp = true;
+        startedAt = 0;
         setState(State.STARTING);
         Thread t = new Thread(this::startBlocking, "vm-start");
         t.start();
@@ -281,8 +339,13 @@ public final class VmSession implements QmpClient.EventListener {
                 // will be retried by the next pause request
             }
         }
+        startMonitor();
+    }
+
+    private void startMonitor() {
         Thread mon = new Thread(this::monitorLoop, "vm-monitor");
         mon.setDaemon(true);
+        monitor = mon;
         mon.start();
     }
 
@@ -338,11 +401,15 @@ public final class VmSession implements QmpClient.EventListener {
             SharedFolder.Prepared p = SharedFolder.prepare(app, Uri.parse(vm.sharedUri), vmDir,
                     vm.sharedWritable);
             shareReady = true;
+            if (p.recovered != null) reportWriteBack(p.recovered);
+            if (p.outdated) message(app.getString(R.string.share_outdated));
             if (!p.skipped.isEmpty()) {
                 message(app.getString(R.string.share_skipped, String.join(", ", p.skipped)));
             }
         } catch (SharedFolder.NoSpaceException e) {
             message(app.getString(R.string.share_no_space, Io.humanSize(e.needed)));
+        } catch (SharedFolder.UnsavedChangesException e) {
+            message(app.getString(R.string.share_other_unsaved));
         } catch (Exception e) {
             Log.w(TAG, "share preparation failed", e);
             message(app.getString(R.string.share_failed, String.valueOf(e.getMessage())));
@@ -352,10 +419,15 @@ public final class VmSession implements QmpClient.EventListener {
     /** Copies files the guest created or changed back into the picked folder. */
     private void saveShare() {
         if (vm.sharedUri.isEmpty() || !vm.sharedWritable || !shareReady) return;
-        SharedFolder.WriteBack r = SharedFolder.writeBack(app, Uri.parse(vm.sharedUri), vmDir,
-                true);
+        reportWriteBack(SharedFolder.writeBack(app, Uri.parse(vm.sharedUri), vmDir, true));
+    }
+
+    private void reportWriteBack(SharedFolder.WriteBack r) {
         if (r.error != null) message(app.getString(R.string.share_unreadable, r.error));
         if (r.copied > 0) message(app.getString(R.string.share_saved, r.copied));
+        if (!r.conflicts.isEmpty()) {
+            message(app.getString(R.string.share_conflicts, String.join(", ", r.conflicts)));
+        }
         if (!r.failed.isEmpty()) {
             message(app.getString(R.string.share_save_failed, String.join(", ", r.failed)));
         }
@@ -683,32 +755,32 @@ public final class VmSession implements QmpClient.EventListener {
         }
     }
 
-    /** Stops the VM. With {@code allowSuspend} the VM state is saved first if configured. */
+    /**
+     * Stops the VM. With {@code allowSuspend} the VM state is saved first if configured; if that
+     * fails the VM is not stopped but goes on running, because switching it off would lose
+     * whatever is open in it. The reason is then available from {@link #takeSuspendError()}.
+     */
     public void stop(boolean allowSuspend) {
         if (state == State.STOPPED || state == State.STOPPING) return;
-        stopRequested = true;
         final QmpClient c = qmp;
         final int child = pid;
+        final boolean suspend = allowSuspend && vm.suspendOnStop && c != null;
+        // While the state is being saved nobody has asked QEMU to exit yet: if it dies then, that
+        // is a crash and has to be reported as one.
+        stopRequested = !suspend;
         setState(State.STOPPING);
         new Thread(() -> {
-            if (c != null) {
-                if (allowSuspend && vm.suspendOnStop) {
-                    try {
-                        c.execute("stop");
-                        synchronized (plugLock) {
-                            detachPlugged(c);
-                        }
-                        String out = c.hmp("savevm " + VmConfig.SUSPEND_TAG, 15 * 60 * 1000L);
-                        if (out.trim().isEmpty()) {
-                            vm.hasSuspendState = true;
-                            store.save(vm);
-                        } else {
-                            message(app.getString(R.string.err_save_state, out.trim()));
-                        }
-                    } catch (IOException e) {
-                        message(app.getString(R.string.err_save_state, e.getMessage()));
-                    }
+            if (suspend) {
+                String error = suspend(c);
+                if (error != null && !c.isClosed()) {
+                    continueAfterFailedSuspend(c, error);
+                    return;
                 }
+                // Without a control channel QEMU has died or can only be killed below; onExit
+                // reports it as a failure.
+                stopRequested = error == null;
+            }
+            if (c != null) {
                 try {
                     c.execute("quit", null, 3000);
                 } catch (IOException ignored) {
@@ -721,6 +793,42 @@ public final class VmSession implements QmpClient.EventListener {
             }
             if (state != State.STOPPED && child > 0) NativeBridge.kill(child, 9);
         }, "vm-stop").start();
+    }
+
+    /** Saves the VM's state for the next start. Returns null on success, else what went wrong. */
+    private String suspend(QmpClient c) {
+        try {
+            c.execute("stop");
+            synchronized (plugLock) {
+                detachPlugged(c);
+            }
+            String out = c.hmp("savevm " + VmConfig.SUSPEND_TAG, 15 * 60 * 1000L).trim();
+            if (!out.isEmpty()) return out;
+            vm.hasSuspendState = true;
+            store.save(vm);
+            return null;
+        } catch (IOException e) {
+            return String.valueOf(e.getMessage());
+        }
+    }
+
+    /** Puts the VM back to work after its state could not be saved. */
+    private void continueAfterFailedSuspend(QmpClient c, String error) {
+        synchronized (plugLock) {
+            replug(c);
+        }
+        if (pauseMask == 0) {
+            try {
+                c.execute("cont");
+            } catch (IOException e) {
+                Log.w(TAG, "cannot continue after a failed suspend", e);
+                pauseMask |= PAUSE_USER; // "Resume" in the menu tries again
+            }
+        }
+        setSuspendError(error);
+        if (setStateIf(State.STOPPING, pauseMask != 0 ? State.PAUSED : State.RUNNING)) {
+            startMonitor();
+        }
     }
 
     // ------------------------------------------------------------------ control
@@ -864,7 +972,8 @@ public final class VmSession implements QmpClient.EventListener {
             // keep the Linux default
         }
         int tick = 0;
-        while (state == State.RUNNING || state == State.PAUSED) {
+        while (monitor == Thread.currentThread()
+                && (state == State.RUNNING || state == State.PAUSED)) {
             SystemClock.sleep(1000);
             int child = pid;
             QmpClient c = qmp;

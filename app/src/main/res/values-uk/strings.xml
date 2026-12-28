@@ -19,11 +19,11 @@
     <string name="auto">Автоматично</string>
 
     <string name="state_starting">Запускається</string>
-    <string name="state_running">Працює</string>
+    <string name="state_running">Увімкнено</string>
     <string name="state_paused">На паузі</string>
-    <string name="state_stopping">Зупиняється</string>
-    <string name="state_stopped">Зупинена</string>
-    <string name="state_suspended">Призупинена</string>
+    <string name="state_stopping">Вимикається</string>
+    <string name="state_stopped">Вимкнено</string>
+    <string name="state_suspended">Призупинено</string>
 
     <string name="action_new_vm">Нова ВМ</string>
     <string name="action_library">Бібліотека ОС</string>
@@ -48,11 +48,9 @@
     <string name="action_cancel_download">Скасувати завантаження</string>
 
     <string name="confirm_delete">Видалити цю ВМ разом із диском? Цю дію не можна скасувати.</string>
-    <string name="confirm_delete_disk">Видалити образ диска цієї ВМ і все, що на ньому? Цю дію не можна скасувати.</string>
     <string name="about_text">Maple запускає віртуальні машини x86-64 та ARM64 на телефоні за допомогою QEMU. Без root, облікових записів, реклами й стеження – ваші файли не залишають пристрій.\n\nQEMU – вільне програмне забезпечення під ліцензією GNU GPL версії 2; його вихідний код і скрипти збірки містяться в каталозі native/qemu вихідного коду застосунку.\n\nMaple не пов\'язаний із QEMU, Microsoft, Google чи виробниками операційних систем. Усі назви є торговими марками відповідних власників.</string>
 
     <string name="utm_hint">Виберіть теку .utm віртуальної машини (у ній є config.plist і тека Data). Диск буде скопійовано в Maple.</string>
-    <string name="utm_importing">Імпорт віртуальної машини…</string>
     <string name="utm_imported">Віртуальну машину імпортовано</string>
 
     <string name="sec_general">Загальне</string>
@@ -70,7 +68,7 @@
     <string name="f_os">Операційна система</string>
     <string name="f_arch">Архітектура</string>
     <string name="f_firmware">Мікропрограма</string>
-    <string name="f_ram">Пам\'ять (МБ)</string>
+    <string name="f_ram">Оперативна пам\'ять, ОЗП (МБ)</string>
     <string name="f_cpus">Ядра процесора</string>
     <string name="f_profile">Профіль продуктивності</string>
     <string name="f_win11_helper">Помічник встановлення Windows 11 (без перевірок TPM, Secure Boot, пам\'яті та процесора)</string>
@@ -105,7 +103,7 @@
     <string name="creating_disk">Створення диска…</string>
     <string name="inspecting">Читання образу…</string>
     <string name="detected">Визначено: %1$s, %2$s, %3$s</string>
-    <string name="share_hint">Виберіть теку на телефоні. ВМ бачить її як USB-накопичувач (FAT32; окремі файли до 4 ГБ). Тека копіюється під час запуску ВМ, а надалі — лише після змін на телефоні. Якщо запис дозволено, файли, які ВМ створила чи змінила, копіюються назад після її вимкнення. Файли, видалені у ВМ, на телефоні лишаються.</string>
+    <string name="share_hint">Виберіть теку на телефоні. ВМ бачить її як USB-накопичувач (FAT32; окремі файли до 4 ГБ). Тека копіюється під час запуску ВМ, а надалі — лише після змін на телефоні. Якщо запис дозволено, файли, які ВМ створила чи змінила, копіюються назад після її вимкнення. Файли, видалені у ВМ, на телефоні лишаються. Файл, змінений з обох боків, зберігається двічі. Якщо файли не вдалося скопіювати назад, диск зберігає їх і не оновлюється; якщо прибрати теку тут, їх буде видалено.</string>
 
     <string name="err_name">Дайте ВМ назву</string>
     <string name="err_ram">Введіть від 16 до 16384 МБ</string>
@@ -114,6 +112,9 @@
     <string name="err_share_path">Maple не отримав доступу до цієї теки. Виберіть іншу.</string>
     <string name="share_failed">Не вдалося скопіювати спільну теку: %1$s</string>
     <string name="share_saved">Файлів скопійовано назад у спільну теку: %1$d</string>
+    <string name="share_conflicts">Змінено з обох боків, збережено обидві версії: %1$s</string>
+    <string name="share_outdated">Спільний диск не оновлено: на ньому є файли з ВМ, яких ще немає на телефоні</string>
+    <string name="share_other_unsaved">Нову теку не під\'єднано: на диску є незбережені файли з ВМ для попередньої</string>
     <string name="share_save_failed">Ці файли не вдалося скопіювати назад у спільну теку: %1$s</string>
     <string name="err_no_persist">Доступ до цього файла буде втрачено після перезапуску; виберіть його знову, якщо ВМ перестане завантажуватися.</string>
     <string name="err_no_qemu_title">Немає рушія емуляції</string>
@@ -126,7 +127,6 @@
     <string name="err_qmp">Емулятор не відповів</string>
     <string name="err_exit">Емулятор завершився з кодом %1$d</string>
     <string name="err_resume_failed">Збережений стан не вдалося відновити, його відкинуто. Запустіть ВМ ще раз для звичайного завантаження.</string>
-    <string name="err_save_state">Не вдалося зберегти стан: %1$s</string>
     <string name="err_not_running">ВМ не працює</string>
     <string name="err_screenshot">Не вдалося зробити знімок екрана</string>
     <string name="err_pip">Режим «картинка в картинці» недоступний на цьому пристрої</string>
@@ -141,6 +141,10 @@
     <string name="status_paused">Пауза</string>
     <string name="status_paused_heat">Пауза – телефон перегрівся.\nВМ продовжить роботу, коли він охолоне.</string>
     <string name="status_stopping">Зупинка…</string>
+    <string name="discard_state_title">Скинути призупинений стан?</string>
+    <string name="discard_state_text">Ці зміни стосуються віртуального обладнання, тож ВМ не зможе продовжити з місця, де її призупинено. Вона запуститься з нуля, а все незбережене в ній зникне.</string>
+    <string name="suspend_failed">Не вдалося зберегти стан, тому ВМ не зупинено й у ній нічого не втрачено.\n\n%1$s\n\nМожна вимкнути гостьову систему зсередини або зупинити ВМ без збереження.</string>
+    <string name="suspend_failed_keep">Залишити ввімкненою</string>
     <string name="status_saving">Збереження стану…</string>
 
     <string name="m_keyboard">Клавіатура</string>
@@ -175,12 +179,6 @@
 
     <string name="channel_running">Запущені ВМ</string>
     <string name="channel_alerts">Попередження про нагрів і батарею</string>
-    <plurals name="note_running">
-        <item quantity="one">Працює %1$d ВМ</item>
-        <item quantity="few">Працюють %1$d ВМ</item>
-        <item quantity="many">Працює %1$d ВМ</item>
-        <item quantity="other">Працює %1$d ВМ</item>
-    </plurals>
     <string name="note_battery_title">Низький заряд батареї</string>
     <string name="note_battery_text">ВМ досі працює. Вимкніть її або під\'єднайте телефон до зарядки.</string>
     <string name="note_heat_title">ВМ на паузі: телефон перегрівся</string>
@@ -226,6 +224,10 @@
     <string name="action_import_vm">Імпортувати ВМ</string>
     <string name="export_done">ВМ експортовано.</string>
     <string name="import_done">ВМ імпортовано.</string>
+    <string name="archive_damaged">Архів пошкоджений або неповний. Скопіюйте чи завантажте файл ще раз.</string>
+    <string name="archive_not_maple">Цей файл не є архівом ВМ Maple (.maplevm).</string>
+    <string name="archive_newer">Цей архів створено в новішій версії Maple. Спершу оновіть застосунок.</string>
+    <string name="archive_no_space">Бракує вільного місця: потрібно %1$s.</string>
     <string name="f_lan_access">Доступ із локальної мережі</string>
     <string name="lan_hint">Переспрямовані порти слухають лише на цьому телефоні. Увімкніть, щоб діставатися до них з інших пристроїв у тій самій мережі Wi-Fi. Справжній мережевий міст на Android без root неможливий.</string>
     <string name="lan_no_network">Телефон не під\'єднано до мережі.</string>
@@ -259,4 +261,147 @@
     <string name="log_copied">Скопійовано</string>
     <string name="action_share">Поділитися</string>
     <string name="action_copy">Копіювати</string>
+
+    <!-- 0.3: units, list, details -->
+    <string name="unit_b">Б</string>
+    <string name="unit_kb">КБ</string>
+    <string name="unit_mb">МБ</string>
+    <string name="unit_gb">ГБ</string>
+    <string name="unit_tb">ТБ</string>
+    <string name="action_more">Інші дії</string>
+    <string name="action_details">Деталі</string>
+    <string name="action_clone">Клонувати</string>
+    <string name="action_grow_disk">Збільшити диск…</string>
+    <string name="action_grow">Збільшити</string>
+    <string name="action_close">Закрити</string>
+    <string name="action_wait">Зачекати</string>
+    <string name="action_cancel_job">Скасувати</string>
+    <string name="action_dont_save">Не зберігати</string>
+    <string name="action_delete_save">Видалити й зберегти</string>
+    <string name="res_ram">ОЗП %1$s</string>
+    <string name="res_disk">Диск %1$s (зайнято %2$s)</string>
+    <string name="res_disk_used">Диск (зайнято %1$s)</string>
+    <string name="res_disk_external">Диск у зовнішньому файлі</string>
+    <string name="res_disk_none">Без диска</string>
+    <string name="vm_on_for">Увімкнено вже %1$s</string>
+    <string name="vm_never_started">Ще не запускалася</string>
+    <string name="vm_last_started">Останній запуск: %1$s</string>
+    <string name="time_under_minute">менше хвилини</string>
+    <string name="time_min">%1$d хв</string>
+    <string name="time_hours">%1$d год %2$d хв</string>
+    <string name="det_state">Стан</string>
+    <string name="det_state_now">Зараз</string>
+    <string name="det_uptime">Працює</string>
+    <string name="det_memory_now">Займає ОЗП телефона</string>
+    <string name="det_cpu_now">Навантаження процесора</string>
+    <string name="det_last_start">Останній запуск</string>
+    <string name="det_created">Створено</string>
+    <string name="det_resources">Ресурси</string>
+    <string name="det_ram">Оперативна пам\'ять (ОЗП)</string>
+    <string name="det_auto">%1$s (автоматично)</string>
+    <string name="det_disk">Диск</string>
+    <string name="det_disk_size">Розмір диска (максимум)</string>
+    <string name="det_disk_used">Диск займає зараз</string>
+    <string name="det_disk_external">Зовнішній файл: %1$s</string>
+    <string name="det_storage">ВМ у сховищі телефона</string>
+    <string name="det_system">Система та пристрої</string>
+    <string name="det_disc">Дисковод</string>
+    <string name="det_network">Інтернет</string>
+    <string name="det_on">Увімкнено</string>
+    <string name="det_off">Вимкнено</string>
+    <string name="det_screen_off">З вимкненим екраном</string>
+    <string name="det_goes_on">Працює далі</string>
+    <string name="det_sleeps">Засинає разом із телефоном</string>
+    <!-- 0.3: editor -->
+    <string name="unsaved_title">Зберегти зміни?</string>
+    <string name="unsaved_text">Ви змінили налаштування цієї ВМ.</string>
+    <string name="disk_replace">Новий диск на %1$d ГБ замінить поточний під час збереження</string>
+    <string name="disk_removed">Немає (поточний диск буде видалено під час збереження)</string>
+    <string name="lose_disk_title">Видалити поточний диск?</string>
+    <string name="lose_disk_text">Диск цієї ВМ (%1$s) і все, що на ньому, буде видалено: систему, програми й файли. Цю дію не можна скасувати.</string>
+    <string name="ram_hint">У телефона %1$s ОЗП. Для ВМ безпечно до %2$d МБ.</string>
+    <string name="ram_hint_too_much">Забагато для цього телефона: у нього %1$s ОЗП, безпечно до %2$d МБ.</string>
+    <string name="ram_warn_title">Стільки ОЗП?</string>
+    <string name="ram_warn_text">У телефона %1$s ОЗП. Якщо дати понад %2$d МБ, Android може закрити ВМ без попередження, і незбережене в ній зникне.</string>
+    <string name="err_vm_busy">ВМ увімкнено або її копіюють. Спершу вимкніть її чи зачекайте.</string>
+    <string name="f_keep_awake">Працювати з вимкненим екраном</string>
+    <string name="keep_awake_hint">Інакше ВМ засинає невдовзі після вимкнення екрана. Витрачає більше заряду.</string>
+    <!-- 0.3: background jobs -->
+    <string name="channel_work">Завантаження та копіювання</string>
+    <string name="channel_work_done">Завершені завантаження та копії</string>
+    <string name="work_progress">%1$s із %2$s</string>
+    <string name="work_cancelling">Скасування…</string>
+    <string name="work_timeout">Android більше не дозволяє працювати у фоні сьогодні. Відкрийте Maple і почніть знову; завантаження продовжаться з того ж місця.</string>
+    <string name="vm_job_running">%1$s. Доки це триває, ВМ недоступна.</string>
+    <string name="job_export">Експорт %1$s</string>
+    <string name="job_clone">Клонування %1$s</string>
+    <string name="job_grow">Збільшення диска %1$s</string>
+    <string name="clone_title">Клонувати %1$s?</string>
+    <string name="clone_text">Буде створено незалежну копію з таким самим диском і налаштуваннями. Вона займе %1$s сховища.</string>
+    <string name="clone_text_external">Буде створено незалежну копію з такими самими налаштуваннями. Зовнішній диск буде скопійовано в Maple.</string>
+    <string name="clone_done">%1$s клоновано</string>
+    <string name="grow_title">Збільшити диск %1$s</string>
+    <string name="grow_text">Зараз диск має %1$s. Новий розмір у ГБ. Зменшити диск потім не можна.\n\nПісля цього збільште розділ у самій ВМ, інакше нове місце не використовуватиметься.</string>
+    <string name="grow_suspended">ВМ призупинено. Запустіть її й вимкніть або відкиньте збережений стан, а тоді збільшуйте диск.</string>
+    <string name="grow_unsupported">Диски цього формату тут не можна збільшити.</string>
+    <string name="grow_done">Диск тепер має %1$s. Збільште розділ у самій ВМ.</string>
+    <string name="err_grow_size">Введіть більше ніж %1$s і не більше 2048 ГБ</string>
+    <!-- 0.3: OS library -->
+    <string name="lib_needs">%1$s · завантажити %2$s · ОЗП %3$s · диск %4$s</string>
+    <string name="lib_update">Оновити список</string>
+    <string name="lib_updating">Оновлення списку…</string>
+    <string name="lib_updated">Список оновлено.</string>
+    <string name="lib_up_to_date">У вас уже найновіший список.</string>
+    <string name="lib_too_new">Для нового списку потрібна новіша версія Maple.</string>
+    <string name="lib_update_failed">Не вдалося оновити список: %1$s</string>
+    <string name="lib_files">Завантажені образи</string>
+    <string name="lib_files_title">Який образ видалити? Разом %1$s</string>
+    <string name="lib_no_files">Завантажених образів немає.</string>
+    <string name="lib_file_unfinished">недозавантажено</string>
+    <string name="lib_file_unused">не використовує жодна ВМ</string>
+    <string name="lib_file_used">використовують: %1$s</string>
+    <string name="lib_file_busy">Цей образ зараз використовується.</string>
+    <string name="lib_file_in_use">Цей образ потрібен ВМ %1$s: її увімкнено, копіюють або призупинено. Спершу вимкніть її чи відкиньте збережений стан.</string>
+    <string name="lib_delete_image">Видалити образ</string>
+    <string name="lib_delete_confirm">Видалити цей образ і звільнити %1$s? Його можна завантажити знову.</string>
+    <string name="lib_delete_users">Дисковод цих ВМ стане порожнім: %1$s. Система, уже встановлена на диск, працюватиме далі.</string>
+    <string name="lib_deleted">Образ видалено</string>
+    <!-- 0.3: notification of a running VM -->
+    <string name="note_vm_text">%1$s · ОЗП %2$s</string>
+    <string name="note_power">Вимкнути</string>
+    <!-- 0.3: on-screen buttons and gamepad -->
+    <string name="m_buttons">Кнопки й геймпад</string>
+    <string name="m_pad_show">Показати екранні кнопки</string>
+    <string name="m_pad_hide">Сховати екранні кнопки</string>
+    <string name="m_pad_edit">Змінити екранні кнопки</string>
+    <string name="m_gamepad">Геймпад</string>
+    <string name="mouse_left">Ліва кнопка миші</string>
+    <string name="mouse_middle">Середня кнопка миші</string>
+    <string name="mouse_right">Права кнопка миші</string>
+    <string name="pad_nothing">Нічого</string>
+    <string name="pad_edit_hint">Перетягніть кнопку, щоб перемістити, торкніться, щоб змінити.</string>
+    <string name="pad_add">Додати</string>
+    <string name="pad_reset">Типові</string>
+    <string name="pad_done">Готово</string>
+    <string name="pad_reset_confirm">Замінити ваші кнопки типовими?</string>
+    <string name="pad_change_action">Змінити дію…</string>
+    <string name="pad_change_label">Підпис…</string>
+    <string name="pad_label_hint">До 12 символів. Залиште порожнім, щоб показувати назву клавіші.</string>
+    <string name="pad_bigger">Більша</string>
+    <string name="pad_smaller">Менша</string>
+    <string name="gamepad_hint">Правий стік рухає мишу. Торкніться елемента, щоб змінити його дію.</string>
+    <string name="gamepad_dpad">Хрестовина %1$s</string>
+    <string name="gamepad_stick">Лівий стік %1$s</string>
+    <plurals name="res_cores">
+        <item quantity="one">%1$d ядро</item>
+        <item quantity="few">%1$d ядра</item>
+        <item quantity="many">%1$d ядер</item>
+        <item quantity="other">%1$d ядра</item>
+    </plurals>
+    <plurals name="vms_on">
+        <item quantity="one">Увімкнено %1$d ВМ. Вона працює далі, навіть якщо вийти із застосунку.</item>
+        <item quantity="few">Увімкнено %1$d ВМ. Вони працюють далі, навіть якщо вийти із застосунку.</item>
+        <item quantity="many">Увімкнено %1$d ВМ. Вони працюють далі, навіть якщо вийти із застосунку.</item>
+        <item quantity="other">Увімкнено %1$d ВМ. Вони працюють далі, навіть якщо вийти із застосунку.</item>
+    </plurals>
 </resources>

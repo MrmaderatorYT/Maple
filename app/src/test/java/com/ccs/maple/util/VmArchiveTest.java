@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import com.ccs.maple.R;
 import com.ccs.maple.model.VmConfig;
 
 import org.json.JSONObject;
@@ -16,7 +17,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Random;
+import java.util.zip.GZIPOutputStream;
 
 public class VmArchiveTest {
 
@@ -143,6 +146,46 @@ public class VmArchiveTest {
             fail("accepted garbage");
         } catch (IOException expected) {
             // good
+        }
+    }
+
+    /** Unpacks everything and returns the text the user would see, or 0 if nothing is wrong. */
+    private static int explained(byte[] file) {
+        try (InputStream in = VmArchive.unzip(new ByteArrayInputStream(file))) {
+            byte[] buf = new byte[4096];
+            while (in.read(buf) >= 0) {
+                // only looking for errors
+            }
+            return 0;
+        } catch (IOException e) {
+            return VmArchive.explain(e);
+        }
+    }
+
+    @Test
+    public void damagedAndForeignFilesAreExplainedToTheUser() throws Exception {
+        byte[] data = new byte[200_000];
+        new Random(3).nextBytes(data);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
+            gz.write(data);
+        }
+        byte[] good = out.toByteArray();
+        assertEquals(0, explained(good));
+        assertEquals("cut short", R.string.archive_damaged,
+                explained(Arrays.copyOf(good, good.length / 2)));
+        byte[] flipped = good.clone();
+        flipped[good.length / 2] ^= 0x55;
+        assertEquals("changed", R.string.archive_damaged, explained(flipped));
+        assertEquals("not gzip", R.string.archive_not_maple, explained(data));
+        assertEquals("empty", R.string.archive_not_maple, explained(new byte[0]));
+        assertEquals("other errors keep their own text", 0,
+                VmArchive.explain(new IOException("disk full")));
+        try {
+            VmArchive.parseManifest(manifest(new VmConfig(), 99));
+            fail("accepted a newer format");
+        } catch (IOException e) {
+            assertEquals(R.string.archive_newer, VmArchive.explain(e));
         }
     }
 

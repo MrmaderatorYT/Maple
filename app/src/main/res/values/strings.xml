@@ -21,10 +21,10 @@
     <string name="auto">Automatic</string>
 
     <string name="state_starting">Starting</string>
-    <string name="state_running">Running</string>
+    <string name="state_running">On</string>
     <string name="state_paused">Paused</string>
-    <string name="state_stopping">Stopping</string>
-    <string name="state_stopped">Stopped</string>
+    <string name="state_stopping">Shutting down</string>
+    <string name="state_stopped">Off</string>
     <string name="state_suspended">Suspended</string>
 
     <string name="action_new_vm">New VM</string>
@@ -50,11 +50,9 @@
     <string name="action_cancel_download">Cancel download</string>
 
     <string name="confirm_delete">Delete this VM and its disk? This cannot be undone.</string>
-    <string name="confirm_delete_disk">Delete this VM\'s disk image and everything on it? This cannot be undone.</string>
     <string name="about_text">Maple runs x86-64 and ARM64 virtual machines on your phone with QEMU. No root, no accounts, no ads, no tracking – your files never leave the device.\n\nQEMU is free software licensed under the GNU GPL version 2; its source code and the build scripts are in the native/qemu directory of this app\'s source tree.\n\nMaple is not affiliated with QEMU, Microsoft, Google or any operating system vendor. All names are trademarks of their respective owners.</string>
 
     <string name="utm_hint">Choose the .utm folder of the virtual machine (it contains config.plist and a Data folder). Its disk is copied into Maple.</string>
-    <string name="utm_importing">Importing virtual machine…</string>
     <string name="utm_imported">Virtual machine imported</string>
 
     <string name="sec_general">General</string>
@@ -72,7 +70,7 @@
     <string name="f_os">Operating system</string>
     <string name="f_arch">Architecture</string>
     <string name="f_firmware">Firmware</string>
-    <string name="f_ram">Memory (MB)</string>
+    <string name="f_ram">RAM (MB)</string>
     <string name="f_cpus">CPU cores</string>
     <string name="f_profile">Performance profile</string>
     <string name="f_win11_helper">Windows 11 setup helper (skip TPM, Secure Boot, RAM and CPU checks)</string>
@@ -107,7 +105,7 @@
     <string name="creating_disk">Creating disk…</string>
     <string name="inspecting">Reading image…</string>
     <string name="detected">Detected %1$s, %2$s, %3$s</string>
-    <string name="share_hint">Choose a folder on the phone. The VM sees it as a USB drive (FAT32; single files up to 4 GB). The folder is copied when the VM starts, and only again after it changes on the phone. If writing is allowed, files the VM creates or changes are copied back when it shuts down. Files deleted in the VM stay on the phone.</string>
+    <string name="share_hint">Choose a folder on the phone. The VM sees it as a USB drive (FAT32; single files up to 4 GB). The folder is copied when the VM starts, and only again after it changes on the phone. If writing is allowed, files the VM creates or changes are copied back when it shuts down. Files deleted in the VM stay on the phone. A file changed on both sides is kept twice. If files cannot be copied back, the drive keeps them and is not updated; removing the folder here discards them.</string>
 
     <string name="err_name">Give the VM a name</string>
     <string name="err_ram">Enter between 16 and 16384 MB</string>
@@ -116,6 +114,9 @@
     <string name="err_share_path">Maple could not get access to that folder. Choose another one.</string>
     <string name="share_failed">Could not copy the shared folder: %1$s</string>
     <string name="share_saved">Files copied back to the shared folder: %1$d</string>
+    <string name="share_conflicts">Changed on both sides, both versions kept: %1$s</string>
+    <string name="share_outdated">Shared drive not updated: it holds VM files that are not on the phone yet</string>
+    <string name="share_other_unsaved">New folder not shared: the drive holds unsaved VM files for the previous one</string>
     <string name="share_save_failed">These files could not be copied back to the shared folder: %1$s</string>
     <string name="err_no_persist">Access to this file will be lost after a restart; choose it again if the VM stops booting.</string>
     <string name="err_no_qemu_title">Emulator engine missing</string>
@@ -128,7 +129,6 @@
     <string name="err_qmp">The emulator did not respond</string>
     <string name="err_exit">The emulator exited with code %1$d</string>
     <string name="err_resume_failed">The suspended state could not be restored and was discarded. Start the VM again for a normal boot.</string>
-    <string name="err_save_state">Could not save the state: %1$s</string>
     <string name="err_not_running">The VM is not running</string>
     <string name="err_screenshot">Could not take a screenshot</string>
     <string name="err_pip">Picture-in-picture is not available on this device</string>
@@ -143,6 +143,10 @@
     <string name="status_paused">Paused</string>
     <string name="status_paused_heat">Paused – your phone is too hot.\nThe VM resumes when it cools down.</string>
     <string name="status_stopping">Stopping…</string>
+    <string name="discard_state_title">Discard the suspended state?</string>
+    <string name="discard_state_text">These changes affect the virtual hardware, so the VM cannot continue where it was suspended. It will start from scratch, and anything left unsaved in it is lost.</string>
+    <string name="suspend_failed">The state could not be saved, so the VM was not stopped and nothing in it is lost.\n\n%1$s\n\nYou can shut the guest down from inside, or stop the VM without saving.</string>
+    <string name="suspend_failed_keep">Keep running</string>
     <string name="status_saving">Saving state…</string>
 
     <string name="m_keyboard">Keyboard</string>
@@ -177,10 +181,6 @@
 
     <string name="channel_running">Running VMs</string>
     <string name="channel_alerts">Heat and battery warnings</string>
-    <plurals name="note_running">
-        <item quantity="one">%1$d VM running</item>
-        <item quantity="other">%1$d VMs running</item>
-    </plurals>
     <string name="note_battery_title">Battery is low</string>
     <string name="note_battery_text">A VM is still running. Shut it down or plug in your phone.</string>
     <string name="note_heat_title">VM paused: phone too hot</string>
@@ -227,6 +227,10 @@
     <string name="action_import_vm">Import VM</string>
     <string name="export_done">VM exported.</string>
     <string name="import_done">VM imported.</string>
+    <string name="archive_damaged">This archive is damaged or incomplete. Copy or download the file again.</string>
+    <string name="archive_not_maple">This file is not a Maple VM archive (.maplevm).</string>
+    <string name="archive_newer">This archive was made by a newer version of Maple. Update the app first.</string>
+    <string name="archive_no_space">Not enough free storage: %1$s needed.</string>
     <string name="f_lan_access">Reachable from the local network</string>
     <string name="lan_hint">Forwarded ports listen on this phone only. Turn this on to reach them from other devices on the same Wi-Fi. A real network bridge is not possible on Android without root.</string>
     <string name="lan_no_network">The phone is not connected to a network.</string>
@@ -260,4 +264,143 @@
     <string name="log_copied">Copied</string>
     <string name="action_share">Share</string>
     <string name="action_copy">Copy</string>
+
+    <!-- 0.3: units, list, details -->
+    <string name="unit_b">B</string>
+    <string name="unit_kb">KB</string>
+    <string name="unit_mb">MB</string>
+    <string name="unit_gb">GB</string>
+    <string name="unit_tb">TB</string>
+    <string name="action_more">More actions</string>
+    <string name="action_details">Details</string>
+    <string name="action_clone">Clone</string>
+    <string name="action_grow_disk">Enlarge disk…</string>
+    <string name="action_grow">Enlarge</string>
+    <string name="action_close">Close</string>
+    <string name="action_wait">Wait</string>
+    <string name="action_cancel_job">Cancel it</string>
+    <string name="action_dont_save">Don\'t save</string>
+    <string name="action_delete_save">Delete and save</string>
+    <string name="res_ram">RAM %1$s</string>
+    <string name="res_disk">Disk %1$s (%2$s used)</string>
+    <string name="res_disk_used">Disk (%1$s used)</string>
+    <string name="res_disk_external">Disk in an external file</string>
+    <string name="res_disk_none">No disk</string>
+    <string name="vm_on_for">On for %1$s</string>
+    <string name="vm_never_started">Never started</string>
+    <string name="vm_last_started">Last started: %1$s</string>
+    <string name="time_under_minute">less than a minute</string>
+    <string name="time_min">%1$d min</string>
+    <string name="time_hours">%1$d h %2$d min</string>
+    <string name="det_state">State</string>
+    <string name="det_state_now">Now</string>
+    <string name="det_uptime">On for</string>
+    <string name="det_memory_now">RAM in use on the phone</string>
+    <string name="det_cpu_now">Processor load</string>
+    <string name="det_last_start">Last started</string>
+    <string name="det_created">Created</string>
+    <string name="det_resources">Resources</string>
+    <string name="det_ram">RAM</string>
+    <string name="det_auto">%1$s (automatic)</string>
+    <string name="det_disk">Disk</string>
+    <string name="det_disk_size">Disk size (maximum)</string>
+    <string name="det_disk_used">Disk takes up now</string>
+    <string name="det_disk_external">External file: %1$s</string>
+    <string name="det_storage">VM in phone storage</string>
+    <string name="det_system">System and devices</string>
+    <string name="det_disc">CD drive</string>
+    <string name="det_network">Internet</string>
+    <string name="det_on">On</string>
+    <string name="det_off">Off</string>
+    <string name="det_screen_off">With the screen off</string>
+    <string name="det_goes_on">Goes on running</string>
+    <string name="det_sleeps">Sleeps with the phone</string>
+    <!-- 0.3: editor -->
+    <string name="unsaved_title">Save the changes?</string>
+    <string name="unsaved_text">You have changed the settings of this VM.</string>
+    <string name="disk_replace">A new %1$d GB disk replaces the current one when you save</string>
+    <string name="disk_removed">None (the current disk is deleted when you save)</string>
+    <string name="lose_disk_title">Delete the current disk?</string>
+    <string name="lose_disk_text">The disk of this VM (%1$s) and everything on it will be deleted: the system, programs and files. This cannot be undone.</string>
+    <string name="ram_hint">This phone has %1$s of RAM. Up to %2$d MB is safe for a VM.</string>
+    <string name="ram_hint_too_much">Too much for this phone: it has %1$s of RAM, up to %2$d MB is safe.</string>
+    <string name="ram_warn_title">That much RAM?</string>
+    <string name="ram_warn_text">This phone has %1$s of RAM. With more than %2$d MB, Android may close the VM without warning, and unsaved work in it would be lost.</string>
+    <string name="err_vm_busy">The VM is on or being copied. Turn it off or wait first.</string>
+    <string name="f_keep_awake">Run with the screen off</string>
+    <string name="keep_awake_hint">Otherwise the VM sleeps soon after the screen goes off. Uses more battery.</string>
+    <!-- 0.3: background jobs -->
+    <string name="channel_work">Downloads and copies</string>
+    <string name="channel_work_done">Finished downloads and copies</string>
+    <string name="work_progress">%1$s of %2$s</string>
+    <string name="work_cancelling">Cancelling…</string>
+    <string name="work_timeout">Android allows no more background work today. Open Maple and start again; downloads continue where they stopped.</string>
+    <string name="vm_job_running">%1$s. The VM cannot be used until this is finished.</string>
+    <string name="job_export">Exporting %1$s</string>
+    <string name="job_clone">Cloning %1$s</string>
+    <string name="job_grow">Enlarging the disk of %1$s</string>
+    <string name="clone_title">Clone %1$s?</string>
+    <string name="clone_text">Makes an independent copy with the same disk and settings. It takes %1$s of storage.</string>
+    <string name="clone_text_external">Makes an independent copy with the same settings. The external disk is copied into Maple.</string>
+    <string name="clone_done">%1$s has been cloned</string>
+    <string name="grow_title">Enlarge the disk of %1$s</string>
+    <string name="grow_text">The disk is %1$s now. New size in GB. A disk cannot be made smaller again.\n\nAfterwards, enlarge the partition inside the VM, or the new space stays unused.</string>
+    <string name="grow_suspended">The VM is suspended. Start it and shut it down, or discard the saved state, then enlarge the disk.</string>
+    <string name="grow_unsupported">Disks in this format cannot be enlarged here.</string>
+    <string name="grow_done">The disk now has %1$s. Enlarge the partition inside the VM.</string>
+    <string name="err_grow_size">Enter more than %1$s and at most 2048 GB</string>
+    <!-- 0.3: OS library -->
+    <string name="lib_needs">%1$s · download %2$s · RAM %3$s · disk %4$s</string>
+    <string name="lib_update">Update the list</string>
+    <string name="lib_updating">Updating the list…</string>
+    <string name="lib_updated">The list has been updated.</string>
+    <string name="lib_up_to_date">You already have the latest list.</string>
+    <string name="lib_too_new">The new list needs a newer version of Maple.</string>
+    <string name="lib_update_failed">Could not update the list: %1$s</string>
+    <string name="lib_files">Downloaded images</string>
+    <string name="lib_files_title">Which image to delete? %1$s in total</string>
+    <string name="lib_no_files">There are no downloaded images.</string>
+    <string name="lib_file_unfinished">unfinished download</string>
+    <string name="lib_file_unused">not used by any VM</string>
+    <string name="lib_file_used">used by: %1$s</string>
+    <string name="lib_file_busy">This image is in use right now.</string>
+    <string name="lib_file_in_use">%1$s needs this image: it is on, being copied or suspended. Turn it off or discard its saved state first.</string>
+    <string name="lib_delete_image">Delete image</string>
+    <string name="lib_delete_confirm">Delete this image and free %1$s? It can be downloaded again.</string>
+    <string name="lib_delete_users">The CD drive of these VMs will be empty: %1$s. A system that is already installed on a disk keeps working.</string>
+    <string name="lib_deleted">Image deleted</string>
+    <!-- 0.3: notification of a running VM -->
+    <string name="note_vm_text">%1$s · RAM %2$s</string>
+    <string name="note_power">Shut down</string>
+    <!-- 0.3: on-screen buttons and gamepad -->
+    <string name="m_buttons">Buttons and gamepad</string>
+    <string name="m_pad_show">Show on-screen buttons</string>
+    <string name="m_pad_hide">Hide on-screen buttons</string>
+    <string name="m_pad_edit">Edit on-screen buttons</string>
+    <string name="m_gamepad">Gamepad</string>
+    <string name="mouse_left">Left click</string>
+    <string name="mouse_middle">Middle click</string>
+    <string name="mouse_right">Right click</string>
+    <string name="pad_nothing">Nothing</string>
+    <string name="pad_edit_hint">Drag a button to move it, tap it to change it.</string>
+    <string name="pad_add">Add</string>
+    <string name="pad_reset">Defaults</string>
+    <string name="pad_done">Done</string>
+    <string name="pad_reset_confirm">Replace your buttons with the default ones?</string>
+    <string name="pad_change_action">Change what it does…</string>
+    <string name="pad_change_label">Label…</string>
+    <string name="pad_label_hint">Up to 12 characters. Leave empty to show the name of the key.</string>
+    <string name="pad_bigger">Bigger</string>
+    <string name="pad_smaller">Smaller</string>
+    <string name="gamepad_hint">The right stick moves the mouse. Tap a control to change what it does.</string>
+    <string name="gamepad_dpad">D-pad %1$s</string>
+    <string name="gamepad_stick">Left stick %1$s</string>
+    <plurals name="res_cores">
+        <item quantity="one">%1$d core</item>
+        <item quantity="other">%1$d cores</item>
+    </plurals>
+    <plurals name="vms_on">
+        <item quantity="one">%1$d VM is on. It goes on running when you leave the app.</item>
+        <item quantity="other">%1$d VMs are on. They go on running when you leave the app.</item>
+    </plurals>
 </resources>

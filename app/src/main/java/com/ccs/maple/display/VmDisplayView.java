@@ -43,7 +43,7 @@ import java.util.Set;
  * follows the pointer; in direct touch mode two fingers drag it instead.
  */
 public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Callback,
-        RfbClient.Listener {
+        RfbClient.Listener, InputMapper.Target {
 
     public interface Callback {
         void onDisplayConnected();
@@ -218,6 +218,22 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         synchronized (r.fbLock) {
             Bitmap fb = r.framebuffer();
             return fb == null ? null : fb.copy(Bitmap.Config.ARGB_8888, false);
+        }
+    }
+
+    /** A small copy of the guest screen, at most {@code maxWidth} pixels wide, or null. */
+    public Bitmap thumbnail(int maxWidth) {
+        RfbClient r = rfb;
+        if (r == null) return null;
+        synchronized (r.fbLock) {
+            Bitmap fb = r.framebuffer();
+            if (fb == null || fb.isRecycled()) return null;
+            int w = Math.min(maxWidth, fb.getWidth());
+            int h = Math.max(1, Math.round(fb.getHeight() * (w / (float) fb.getWidth())));
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            new Canvas(out).drawBitmap(fb, null, new android.graphics.Rect(0, 0, w, h),
+                    new Paint(Paint.FILTER_BITMAP_FLAG));
+            return out;
         }
     }
 
@@ -808,6 +824,28 @@ public final class VmDisplayView extends SurfaceView implements SurfaceHolder.Ca
         r.key(qnum, true);
         r.key(qnum, false);
         releaseSticky(r);
+    }
+
+    /** Presses or lets go of one key, for a button that stays down as long as a finger does. */
+    @Override
+    public void holdKey(int qnum, boolean down) {
+        RfbClient r = rfb;
+        if (r == null) return;
+        boolean modifier = Keymap.isModifier(qnum);
+        if (down && !modifier) pressSticky(r, true);
+        r.key(qnum, down);
+        if (!down && !modifier) releaseSticky(r);
+    }
+
+    /** Presses or lets go of a mouse button; see the MOUSE constants of InputAction. */
+    @Override
+    public void holdMouse(int button, boolean down) {
+        setButton(button, down);
+    }
+
+    /** Moves the guest's pointer by a distance on the phone's screen. */
+    public void movePointer(float dx, float dy) {
+        moveBy(dx * pointerSpeed / scaleX, dy * pointerSpeed / scaleY);
     }
 
     /** Presses a chord such as Ctrl+Alt+Del. */

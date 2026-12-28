@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -18,12 +19,17 @@ import android.os.PowerManager;
 
 import com.ccs.maple.R;
 import com.ccs.maple.model.VmConfig;
-import com.ccs.maple.ui.MainActivity;
+import com.ccs.maple.ui.VmActivity;
+import com.ccs.maple.ui.VmTexts;
+import com.ccs.maple.util.Sizes;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -35,9 +41,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class VmService extends Service {
     private static final String CHANNEL_RUN = "running";
     private static final String CHANNEL_ALERT = "alerts";
-    private static final int NOTE_RUN = 1;
+    private static final int NOTE_RUN_BASE = 1000;
     private static final int NOTE_BATTERY = 2;
     private static final int NOTE_HEAT = 3;
+
+    // Buttons of a VM's notification. ACTION_KEEP is sent when the notification is swiped away.
+    private static final String ACTION_KEEP = "com.ccs.maple.KEEP_NOTIFICATION";
+    private static final String ACTION_PAUSE = "com.ccs.maple.PAUSE";
+    private static final String ACTION_RESUME = "com.ccs.maple.RESUME";
+    private static final String ACTION_POWER = "com.ccs.maple.POWER_BUTTON";
+    private static final String ACTION_SUSPEND = "com.ccs.maple.SUSPEND";
+    private static final String EXTRA_VM = "vm";
 
     private static final Map<String, VmSession> SESSIONS = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<Runnable> CHANGE_LISTENERS =
@@ -85,7 +99,7 @@ public final class VmService extends Service {
         CHANGE_LISTENERS.remove(r);
     }
 
-    static void notifyChanged() {
+    public static void notifyChanged() {
         MAIN.post(() -> {
             for (Runnable r : CHANGE_LISTENERS) r.run();
             VmService svc = instance;
@@ -104,6 +118,13 @@ public final class VmService extends Service {
     // ------------------------------------------------------------------ service
 
     private PowerManager power;
+    private PowerManager.WakeLock wake;
+    private boolean started;
+    private int lastStartId;
+    /** The VM whose notification belongs to the service; the others have ordinary ones. */
+    private String foregroundVm;
+    private final Map<String, Integer> noteIds = new HashMap<>();
+    private final Set<String> shown = new HashSet<>();
     private final PowerManager.OnThermalStatusChangedListener thermalListener = this::onThermal;
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override
@@ -125,26 +146,34 @@ public final class VmService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_ALERT,
                 getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_HIGH));
         power = getSystemService(PowerManager.class);
+        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Maple:vm");
+        wake.setReferenceCounted(false);
         power.addThermalStatusListener(getMainExecutor(), thermalListener);
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_LOW));
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Notification n = buildNotification();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTE_RUN, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTE_RUN, n);
+        started = true;
+        lastStartId = startId;
+        if (intent != null && intent.getAction() != null) {
+            onAction(intent.getAction(), get(intent.getStringExtra(EXTRA_VM)));
         }
-        // A VM that failed before the service came up must not leave the notification behind.
-        if (alive().isEmpty()) refresh();
+        if (alive().isEmpty()) {
+            // A VM that failed before the service came up must not leave a notification behind,
+            // but the service has to go to the foreground once.
+            foreground(NOTE_RUN_BASE, new Notification.Builder(this, CHANNEL_RUN)
+                    .setSmallIcon(R.drawable.ic_stat_vm)
+                    .setContentTitle(getString(R.string.channel_running)).build());
+        }
+        refresh();
         return START_NOT_STICKY;
     }
 
     @Override
     public void onDestroy() {
         instance = null;
+        wake.release();
         power.removeThermalStatusListener(thermalListener);
         unregisterReceiver(batteryReceiver);
         super.onDestroy();
@@ -161,36 +190,131 @@ public final class VmService extends Service {
         return null;
     }
 
-    private void refresh() {
-        if (alive().isEmpty()) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
-        } else {
-            getSystemService(NotificationManager.class).notify(NOTE_RUN, buildNotification());
+    private void onAction(String action, VmSession s) {
+        if (s == null || !s.isAlive()) return;
+        switch (action) {
+            case ACTION_PAUSE:
+                s.pause(VmSession.PAUSE_USER);
+                break;
+            case ACTION_RESUME:
+                s.resume(VmSession.PAUSE_USER);
+                break;
+            case ACTION_POWER:
+                s.powerButton();
+                break;
+            case ACTION_SUSPEND:
+                s.stop(true);
+                break;
+            default: // ACTION_KEEP: refresh() puts the notification back
+                break;
         }
     }
 
-    private Notification buildNotification() {
+    private void refresh() {
+        if (!started) return;
         List<VmSession> live = alive();
-        StringBuilder names = new StringBuilder();
+        updateWakeLock(live);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        Set<String> now = new HashSet<>();
+        for (VmSession s : live) now.add(s.vm.id);
+        if (!now.contains(foregroundVm)) foregroundVm = live.isEmpty() ? null : live.get(0).vm.id;
         for (VmSession s : live) {
-            if (names.length() > 0) names.append(", ");
-            names.append(s.vm.name);
-            if (s.state() == VmSession.State.PAUSED) {
-                names.append(" (").append(getString(R.string.state_paused)).append(')');
-            }
+            int id = noteId(s.vm.id);
+            if (s.vm.id.equals(foregroundVm)) foreground(id, buildNotification(s));
+            else nm.notify(id, buildNotification(s));
         }
-        PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        for (String id : shown) {
+            if (!now.contains(id)) nm.cancel(noteId(id));
+        }
+        shown.clear();
+        shown.addAll(now);
+        if (live.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            // With the id, a start that is still on its way is not thrown away.
+            stopSelf(lastStartId);
+        }
+    }
+
+    /** Without this lock the processor sleeps soon after the screen goes off, and VMs with it. */
+    private void updateWakeLock(List<VmSession> live) {
+        boolean need = false;
+        for (VmSession s : live) {
+            if (s.vm.keepAwake && s.state() != VmSession.State.PAUSED) need = true;
+        }
+        if (need && !wake.isHeld()) wake.acquire();
+        else if (!need && wake.isHeld()) wake.release();
+    }
+
+    private void foreground(int id, Notification n) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(id, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(id, n);
+        }
+    }
+
+    private int noteId(String vmId) {
+        Integer id = noteIds.get(vmId);
+        if (id == null) {
+            id = NOTE_RUN_BASE + 1 + noteIds.size();
+            noteIds.put(vmId, id);
+        }
+        return id;
+    }
+
+    private PendingIntent action(String action, VmSession s) {
+        return PendingIntent.getService(this, noteId(s.vm.id),
+                new Intent(this, VmService.class).setAction(action).putExtra(EXTRA_VM, s.vm.id),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this, CHANNEL_RUN)
+    }
+
+    private static Notification.Action button(String label, PendingIntent intent) {
+        return new Notification.Action.Builder((Icon) null, label, intent).build();
+    }
+
+    /**
+     * The notification of a VM that is switched on. It stays until the VM is off: Android 14 and
+     * newer let the user swipe away even ongoing notifications, so it is posted again then.
+     */
+    private Notification buildNotification(VmSession s) {
+        VmSession.State state = s.state();
+        long uptime = s.uptimeMs();
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_RUN)
                 .setSmallIcon(R.drawable.ic_stat_vm)
-                .setContentTitle(getResources().getQuantityString(R.plurals.note_running,
-                        Math.max(1, live.size()), Math.max(1, live.size())))
-                .setContentText(names.toString())
-                .setContentIntent(open)
+                .setColor(getColor(R.color.accent))
+                .setContentTitle(s.vm.name)
+                .setContentText(getString(R.string.note_vm_text, getString(VmTexts.state(state)),
+                        Sizes.format(this, (long) s.vm.ramMb << 20)))
+                .setContentIntent(PendingIntent.getActivity(this, noteId(s.vm.id),
+                        VmActivity.intent(this, s.vm.id)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                .setDeleteIntent(action(ACTION_KEEP, s))
+                .setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true)
-                .build();
+                .setOnlyAlertOnce(true)
+                .setShowWhen(uptime > 0)
+                .setWhen(System.currentTimeMillis() - uptime)
+                .setUsesChronometer(uptime > 0);
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        if (state == VmSession.State.RUNNING) {
+            b.addAction(button(getString(R.string.m_pause), action(ACTION_PAUSE, s)));
+        } else if (state == VmSession.State.PAUSED
+                && (s.pauseMask() & VmSession.PAUSE_USER) != 0) {
+            b.addAction(button(getString(R.string.m_resume), action(ACTION_RESUME, s)));
+        }
+        // Neither button can lose work: one saves the state, the other asks the guest to shut
+        // down by itself (which a paused guest cannot do).
+        if (s.vm.suspendOnStop) {
+            if (state == VmSession.State.RUNNING || state == VmSession.State.PAUSED) {
+                b.addAction(button(getString(R.string.m_suspend), action(ACTION_SUSPEND, s)));
+            }
+        } else if (state == VmSession.State.RUNNING) {
+            b.addAction(button(getString(R.string.note_power), action(ACTION_POWER, s)));
+        }
+        return b.build();
     }
 
     private void alert(int id, String title, String text) {

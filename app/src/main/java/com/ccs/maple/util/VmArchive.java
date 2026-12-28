@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 
+import com.ccs.maple.R;
 import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.QemuCommandBuilder;
@@ -25,6 +26,7 @@ import java.util.UUID;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipException;
 
 /**
  * A whole VM in one file, for backups and for moving a VM to another phone.
@@ -50,6 +52,16 @@ public final class VmArchive {
         void onProgress(long done, long total);
 
         boolean cancelled();
+    }
+
+    /** Why an archive cannot be imported, with a text for the user. */
+    static final class BadArchiveException extends IOException {
+        final int text;
+
+        BadArchiveException(int text, String message) {
+            super(message);
+            this.text = text;
+        }
     }
 
     private VmArchive() {
@@ -182,11 +194,49 @@ public final class VmArchive {
      */
     public static VmConfig importVm(Context c, VmStore store, InputStream rawIn,
                                     long compressedSize, Progress progress) throws IOException {
+        try {
+            return read(c, store, rawIn, compressedSize, progress);
+        } catch (IOException e) {
+            int text = explain(e);
+            if (text == 0) throw e;
+            throw new IOException(c.getString(text), e);
+        }
+    }
+
+    /** The text that explains to the user why the import failed, or 0 if there is none. */
+    static int explain(IOException e) {
+        if (e instanceof BadArchiveException) return ((BadArchiveException) e).text;
+        // The file ends too early, or its contents do not unpack.
+        if (e instanceof EOFException || e instanceof ZipException) {
+            return R.string.archive_damaged;
+        }
+        return 0;
+    }
+
+    /** Starts unpacking; anything that is not gzip was not made by {@link #exportVm}. */
+    static InputStream unzip(InputStream in) throws IOException {
+        try {
+            return new GZIPInputStream(in, 1 << 16);
+        } catch (EOFException | ZipException e) {
+            throw notMaple();
+        }
+    }
+
+    private static BadArchiveException notMaple() {
+        return new BadArchiveException(R.string.archive_not_maple, "not a Maple VM archive");
+    }
+
+    private static BadArchiveException damaged(String message) {
+        return new BadArchiveException(R.string.archive_damaged, message);
+    }
+
+    private static VmConfig read(Context c, VmStore store, InputStream rawIn,
+                                 long compressedSize, Progress progress) throws IOException {
         CountingInputStream counter = new CountingInputStream(rawIn);
         String id = UUID.randomUUID().toString();
         File vmDir = null;
         boolean ok = false;
-        try (InputStream in = new GZIPInputStream(counter, 1 << 16)) {
+        try (InputStream in = unzip(counter)) {
             VmConfig vm = null;
             byte[] header = new byte[BLOCK];
             while (readHeader(in, header)) {
@@ -196,14 +246,14 @@ public final class VmArchive {
                 boolean regular = type == '0' || type == 0;
                 if (vm == null) {
                     if (!regular || !MANIFEST.equals(name) || size > (1 << 20)) {
-                        throw new IOException("not a Maple VM archive");
+                        throw notMaple();
                     }
                     byte[] json = new byte[(int) size];
                     readFully(in, json, json.length);
                     skipPadding(in, size);
                     vm = parseManifest(json);
                     vm.id = id;
-                    vmDir = store.dir(id);
+                    vmDir = store.dirForCopy(id);
                     continue;
                 }
                 File target = null;
@@ -217,8 +267,8 @@ public final class VmArchive {
                 } else {
                     long available = new StatFs(vmDir.getAbsolutePath()).getAvailableBytes();
                     if (size + HOST_RESERVE > available) {
-                        throw new IOException("not enough free storage: "
-                                + Io.humanSize(size) + " needed");
+                        throw new IOException(c.getString(R.string.archive_no_space,
+                                Sizes.format(c, size)));
                     }
                     try (OutputStream out = new FileOutputStream(target)) {
                         copy(in, out, size, () -> {
@@ -230,14 +280,14 @@ public final class VmArchive {
                 }
                 skipPadding(in, size);
             }
-            if (vm == null) throw new IOException("not a Maple VM archive");
+            if (vm == null) throw notMaple();
             if (!vm.diskFile.isEmpty() && !new File(vmDir, vm.diskFile).isFile()) {
-                throw new IOException("the archive has no disk image");
+                throw damaged("the archive has no disk image");
             }
-            vm.name = uniqueName(store, vm.name);
+            vm.name = store.uniqueName(vm.name);
             vm.created = System.currentTimeMillis();
             vm.lastUsed = 0;
-            store.save(vm);
+            store.complete(vm);
             ok = true;
             return vm;
         } finally {
@@ -249,15 +299,16 @@ public final class VmArchive {
         try {
             JSONObject m = new JSONObject(new String(json, StandardCharsets.UTF_8));
             if (!"maple".equals(m.optString("app")) || m.optJSONObject("config") == null) {
-                throw new IOException("not a Maple VM archive");
+                throw notMaple();
             }
             if (m.optInt("format", 0) > FORMAT) {
-                throw new IOException("this archive was made by a newer version of Maple");
+                throw new BadArchiveException(R.string.archive_newer,
+                        "this archive was made by a newer version of Maple");
             }
             VmConfig vm = VmConfig.fromJson(m.getJSONObject("config"));
             // Nothing in an archive may point outside the new VM's own directory.
             if (!vm.diskFile.isEmpty() && !Fat32Image.validName(vm.diskFile)) {
-                throw new IOException("bad disk name in the archive");
+                throw damaged("bad disk name in the archive");
             }
             vm.diskUri = "";
             vm.cdUri = "";
@@ -268,20 +319,7 @@ public final class VmArchive {
             vm.bootSnapshot = "";
             return vm;
         } catch (JSONException e) {
-            throw new IOException("not a Maple VM archive");
-        }
-    }
-
-    private static String uniqueName(VmStore store, String name) {
-        String base = name.isEmpty() ? "VM" : name;
-        String candidate = base;
-        for (int n = 2; ; n++) {
-            boolean taken = false;
-            for (VmConfig other : store.list()) {
-                if (other.name.equalsIgnoreCase(candidate)) taken = true;
-            }
-            if (!taken) return candidate;
-            candidate = base + " (" + n + ")";
+            throw notMaple();
         }
     }
 
@@ -362,7 +400,7 @@ public final class VmArchive {
         if ((h[124] & 0x80) != 0) {
             long v = 0;
             for (int i = 128; i < 136; i++) v = (v << 8) | (h[i] & 0xFF);
-            if (v < 0) throw new IOException("bad archive entry size");
+            if (v < 0) throw damaged("bad archive entry size");
             return v;
         }
         long v = 0;
@@ -372,7 +410,7 @@ public final class VmArchive {
                 if (v == 0) continue;
                 break;
             }
-            if (b < '0' || b > '7') throw new IOException("bad archive entry size");
+            if (b < '0' || b > '7') throw damaged("bad archive entry size");
             v = (v << 3) | (b - '0');
         }
         return v;

@@ -13,11 +13,12 @@ small C library and the QEMU binaries built with the NDK.
 |---|---|
 | `app/src/main/java/.../model` | `VmConfig` (one VM), `VmStore` (JSON on disk), `OsType` |
 | `app/src/main/java/.../qemu` | `QemuCommandBuilder` (per-OS virtual hardware), `VmSession` (process, QMP, vCPU pinning, hot-plugged shared drive and USB devices), `Snapshots`, `SerialConsole`, `VmService` (foreground service, heat and battery guard), `QmpClient`, `NativeBridge` |
-| `app/src/main/java/.../display` | `RfbClient` (VNC over a unix socket, with QEMU's scancode, relative-pointer and audio extensions), `VmDisplayView` (rendering, trackpad / direct touch / mouse, keyboard), `Viewport` (scaling, zoom and pan) |
+| `app/src/main/java/.../display` | `RfbClient` (VNC over a unix socket, with QEMU's scancode, relative-pointer and audio extensions), `VmDisplayView` (rendering, trackpad / direct touch / mouse, keyboard), `Viewport` (scaling, zoom and pan), `InputMapper` / `GamepadInput` (on-screen buttons and gamepads) |
 | `app/src/main/java/.../iso` | `IsoInspector` — reads the ISO label, El Torito boot catalog and `/EFI/BOOT` to pick OS, architecture and firmware |
-| `app/src/main/java/.../library` | OS library: catalog, resumable HTTPS download, checksum verification, unpacking |
+| `app/src/main/java/.../library` | OS library: catalog and its updates, resumable HTTPS download, checksum verification, unpacking, deletion of images |
+| `app/src/main/java/.../work` | Queue of long tasks (`Jobs`) and the foreground service that shows them |
 | `app/src/main/java/.../console` | `TerminalEmulator` (VT100/xterm subset) and `TerminalView` for the guest's serial port |
-| `app/src/main/java/.../util` | `Fat32Image` (writes and reads FAT32 disk images), `SharedFolder`, `VmArchive` (export/import), `UtmImporter` |
+| `app/src/main/java/.../util` | `Fat32Image` (writes and reads FAT32 disk images), `SharedFolder`, `VmArchive` (export/import), `VmCloner`, `UtmImporter` |
 | `app/src/main/java/.../ui` | VM list, VM editor, OS library, VM screen, snapshots, serial console, log |
 | `app/src/main/cpp` | `libmaple.so`: fork/exec with inherited file descriptors, thread affinity, framebuffer blit |
 | `app/src/main/assets/os_catalog.json` | OS library entries (official URLs + SHA-256/512) |
@@ -37,6 +38,8 @@ permission is used. Before the VM starts, the folder is written into a FAT32 ima
 `Fat32Image`, not by QEMU's 504 MB `vvfat` driver) which is plugged into the guest as a USB
 stick. After shutdown the image is read back and files the guest created or changed are copied
 into the folder. The image is only rebuilt when the folder changed on the phone.
+A file changed on both sides is kept twice, the guest's version under a new name, and an image
+holding guest changes that could not be copied to the phone is kept until they can be.
 
 **Hot plug.** The shared drive and passed-through USB devices are attached over QMP while the VM
 runs and detached again before a state is saved, so saved states only ever contain the hardware
@@ -59,11 +62,29 @@ follows the pointer, or is dragged with two fingers in direct-touch mode.
 **Log.** The VM menu shows the QEMU command line, QEMU's output and the app's own recent log
 lines, ready to share in a bug report.
 
+**Suspend.** "Suspend on stop" saves the VM's state before QEMU exits. If the state cannot be saved,
+the VM goes on running. A saved state survives edits that do not change the virtual hardware
+(`QemuCommandBuilder.hardwareKey`).
+
 **Snapshots** are QEMU internal snapshots in the VM's qcow2 disk, listed through QMP for a
 running VM and with `qemu-img` for a stopped one.
 
 **Export / import.** A `.maplevm` file is a gzip-compressed tar archive with the settings, the
 disk image and the UEFI variable store; it opens with ordinary archive tools.
+
+**Long tasks.** Downloads, export, import, cloning and disk enlarging run in a foreground service
+with a progress notification, so the app can be left meanwhile. A VM whose files are being used
+cannot be started or edited. A new VM directory carries an `.incomplete` marker until its copy is
+finished; what is left of an interrupted copy is deleted at the next start.
+
+**Running VMs** each have a notification that stays until the VM is off, with its state, RAM and
+time since it was switched on. With "Run with the screen off" the app also holds a wake lock.
+
+**OS list updates.** "Update the list" fetches `os_catalog.json` from this repository over HTTPS,
+only when the user asks for it. Every entry is checked with the same rules as the bundled list.
+
+**On-screen buttons and gamepad.** Both can be assigned any key, a key with modifiers, or a mouse
+button, separately for each VM. The right stick of a gamepad moves the pointer.
 
 **Serial console.** The guest's first serial port is a unix socket; the app keeps it connected
 for the VM's lifetime and renders it with its own terminal emulator.

@@ -112,6 +112,16 @@ public final class QemuAssets {
         return out;
     }
 
+    /** Makes a disk image larger. The space is added at the end; the contents stay as they are. */
+    public static void resize(Context c, File image, long bytes) throws IOException {
+        String format = QemuCommandBuilder.formatForName(image.getName());
+        if (format == null) {
+            qemuImg(c, "resize", image.getAbsolutePath(), String.valueOf(bytes));
+        } else {
+            qemuImg(c, "resize", "-f", format, image.getAbsolutePath(), String.valueOf(bytes));
+        }
+    }
+
     public static void createQcow2(Context c, File file, int sizeGb) throws IOException {
         qemuImg(c, "create", "-f", "qcow2", file.getAbsolutePath(), sizeGb + "G");
     }

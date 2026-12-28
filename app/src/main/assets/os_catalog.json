@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-15",
+  "generated": "2026-12-28",
   "entries": [
     {
       "id": "alpine-standard-x86_64",
@@ -101,20 +101,20 @@
     {
       "id": "debian-netinst-x86_64",
       "name": "Debian",
-      "version": "13.7.0",
+      "version": "13.8.0",
       "variant": "Netinst",
       "arch": "x86_64",
       "os": "linux",
       "media": "iso",
-      "url": "https://cdimage.debian.org/debian-cd/13.7.0/amd64/iso-cd/debian-13.7.0-amd64-netinst.iso",
-      "fileName": "debian-13.7.0-amd64-netinst.iso",
-      "sizeBytes": 792723456,
+      "url": "https://cdimage.debian.org/debian-cd/13.8.0/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso",
+      "fileName": "debian-13.8.0-amd64-netinst.iso",
+      "sizeBytes": 794820608,
       "compression": "none",
       "innerFile": "",
       "checksum": {
         "algo": "sha256",
-        "value": "a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355",
-        "sumsUrl": "https://cdimage.debian.org/debian-cd/13.7.0/amd64/iso-cd/SHA256SUMS"
+        "value": "3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e",
+        "sumsUrl": "https://cdimage.debian.org/debian-cd/13.8.0/amd64/iso-cd/SHA256SUMS"
       },
       "firmware": "bios",
       "ramMb": 1024,
@@ -125,20 +125,20 @@
     {
       "id": "debian-netinst-aarch64",
       "name": "Debian",
-      "version": "13.7.0",
+      "version": "13.8.0",
       "variant": "Netinst",
       "arch": "aarch64",
       "os": "linux",
       "media": "iso",
-      "url": "https://cdimage.debian.org/debian-cd/13.7.0/arm64/iso-cd/debian-13.7.0-arm64-netinst.iso",
-      "fileName": "debian-13.7.0-arm64-netinst.iso",
-      "sizeBytes": 735358976,
+      "url": "https://cdimage.debian.org/debian-cd/13.8.0/arm64/iso-cd/debian-13.8.0-arm64-netinst.iso",
+      "fileName": "debian-13.8.0-arm64-netinst.iso",
+      "sizeBytes": 737456128,
       "compression": "none",
       "innerFile": "",
       "checksum": {
         "algo": "sha256",
-        "value": "6e93fa1759bd9d4b0fc11e938987de6967ee7de5297dac1be27c3a75cc17024b",
-        "sumsUrl": "https://cdimage.debian.org/debian-cd/13.7.0/arm64/iso-cd/SHA256SUMS"
+        "value": "f4e05f67b5c74e3ff7b24c2a8f889960f9eb31fe0c1ac8513d27d5656958b6b3",
+        "sumsUrl": "https://cdimage.debian.org/debian-cd/13.8.0/arm64/iso-cd/SHA256SUMS"
       },
       "firmware": "uefi",
       "ramMb": 1024,
@@ -529,6 +529,78 @@
       "diskGb": 8,
       "homepage": "https://voidlinux.org/",
       "description": "Void Linux base live image with a console environment and the void-installer."
+    },
+    {
+      "id": "tinycore-x86_64",
+      "name": "Tiny Core Linux",
+      "version": "17.1",
+      "variant": "Desktop",
+      "arch": "x86_64",
+      "os": "linux",
+      "media": "iso",
+      "url": "https://distro.ibiblio.org/tinycorelinux/17.x/x86_64/release/TinyCorePure64-17.1.iso",
+      "fileName": "TinyCorePure64-17.1.iso",
+      "sizeBytes": 44040192,
+      "compression": "none",
+      "innerFile": "",
+      "checksum": {
+        "algo": "md5",
+        "value": "5af84de14af1ec1ad44705dfc55cb8d6",
+        "sumsUrl": "https://distro.ibiblio.org/tinycorelinux/17.x/x86_64/release/TinyCorePure64-17.1.iso.md5.txt"
+      },
+      "firmware": "bios",
+      "ramMb": 512,
+      "diskGb": 2,
+      "homepage": "http://www.tinycorelinux.net/",
+      "description": "A complete graphical desktop in 42 MB. The lightest way to see a Linux desktop; starts from the disc and runs in memory."
+    },
+    {
+      "id": "void-xfce-x86_64",
+      "name": "Void Linux",
+      "version": "20250202",
+      "variant": "Xfce desktop (glibc)",
+      "arch": "x86_64",
+      "os": "linux",
+      "media": "iso",
+      "url": "https://repo-default.voidlinux.org/live/20250202/void-live-x86_64-20250202-xfce.iso",
+      "fileName": "void-live-x86_64-20250202-xfce.iso",
+      "sizeBytes": 1446789120,
+      "compression": "none",
+      "innerFile": "",
+      "checksum": {
+        "algo": "sha256",
+        "value": "40ff378e6cbc74680b30eb0af0003af0abc750b2589f18d4733f9f30bcc79d5b",
+        "sumsUrl": "https://repo-default.voidlinux.org/live/20250202/sha256sum.txt"
+      },
+      "firmware": "bios",
+      "ramMb": 2048,
+      "diskGb": 8,
+      "homepage": "https://voidlinux.org/",
+      "description": "Void Linux live image with the light Xfce desktop. Can be tried without installing."
+    },
+    {
+      "id": "void-xfce-aarch64",
+      "name": "Void Linux",
+      "version": "20250202",
+      "variant": "Xfce desktop (glibc)",
+      "arch": "aarch64",
+      "os": "linux",
+      "media": "iso",
+      "url": "https://repo-default.voidlinux.org/live/20250202/void-live-aarch64-20250202-xfce.iso",
+      "fileName": "void-live-aarch64-20250202-xfce.iso",
+      "sizeBytes": 1498923008,
+      "compression": "none",
+      "innerFile": "",
+      "checksum": {
+        "algo": "sha256",
+        "value": "b301790f4f2ad1a21c79683ab5f63313df899576b2b40f0e6e229e104c4254fa",
+        "sumsUrl": "https://repo-default.voidlinux.org/live/20250202/sha256sum.txt"
+      },
+      "firmware": "uefi",
+      "ramMb": 2048,
+      "diskGb": 8,
+      "homepage": "https://voidlinux.org/",
+      "description": "Void Linux live image with the light Xfce desktop for ARM64. Can be tried without installing."
     }
   ]
 }

@@ -1,18 +1,20 @@
 package com.ccs.maple.library;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 
+import com.ccs.maple.R;
 import com.ccs.maple.model.OsType;
 import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.QemuAssets;
 import com.ccs.maple.util.Io;
+import com.ccs.maple.work.Job;
+import com.ccs.maple.work.Jobs;
 
 import org.tukaani.xz.XZInputStream;
 
 import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -22,10 +24,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -45,7 +48,7 @@ public final class Downloader {
         public volatile long total;
         public volatile String error;
         public volatile String vmId;
-        volatile boolean cancel;
+        volatile Job job;
 
         Task(CatalogEntry e) {
             entry = e;
@@ -55,12 +58,20 @@ public final class Downloader {
         public boolean active() {
             return phase != Phase.DONE && phase != Phase.FAILED && phase != Phase.CANCELLED;
         }
+
+        boolean cancelled() {
+            Job j = job;
+            return j != null && j.cancelled();
+        }
     }
 
+    static final String USER_AGENT = "Maple-VM/1.0 (Android)";
+
     private static final Map<String, Task> TASKS = new ConcurrentHashMap<>();
-    private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static long lastNotify;
+    /** How often a lost connection is tried again before the download counts as failed. */
+    private static final int RETRIES = 5;
+    /** The wait before a retry grows by this much each time. Not final so that tests are quick. */
+    static int retryStepMs = 2000;
 
     private Downloader() {
     }
@@ -69,21 +80,31 @@ public final class Downloader {
         return TASKS.get(entryId);
     }
 
-    public static void addListener(Runnable r) {
-        LISTENERS.addIfAbsent(r);
+    /** Downloads that have not finished. */
+    public static List<Task> activeTasks() {
+        List<Task> out = new ArrayList<>();
+        for (Task t : TASKS.values()) {
+            if (t.active()) out.add(t);
+        }
+        return out;
     }
 
-    public static void removeListener(Runnable r) {
-        LISTENERS.remove(r);
+    private static void report(Context c, Task t) {
+        Job j = t.job;
+        if (j != null) j.progress(phaseText(c, t.phase), t.done, t.total);
     }
 
-    private static void notifyListeners(boolean force) {
-        long now = System.currentTimeMillis();
-        if (!force && now - lastNotify < 300) return;
-        lastNotify = now;
-        MAIN.post(() -> {
-            for (Runnable r : LISTENERS) r.run();
-        });
+    private static String phaseText(Context c, Phase phase) {
+        switch (phase) {
+            case VERIFYING:
+                return c.getString(R.string.lib_verifying);
+            case UNPACKING:
+                return c.getString(R.string.lib_unpacking);
+            case CREATING:
+                return c.getString(R.string.lib_creating);
+            default:
+                return null;
+        }
     }
 
     public static File libraryDir(Context c) {
@@ -104,7 +125,7 @@ public final class Downloader {
 
     public static void cancel(String entryId) {
         Task t = TASKS.get(entryId);
-        if (t != null) t.cancel = true;
+        if (t != null && t.job != null) Jobs.cancel(t.job);
     }
 
     public static synchronized Task start(Context context, CatalogEntry entry) {
@@ -113,21 +134,24 @@ public final class Downloader {
         Task t = new Task(entry);
         TASKS.put(entry.id, t);
         Context app = context.getApplicationContext();
-        new Thread(() -> run(app, t), "download-" + entry.id).start();
-        notifyListeners(true);
+        t.job = Jobs.start(context, entry.title(), null,
+                context.getString(R.string.lib_vm_created, entry.name), job -> {
+                    t.job = job;
+                    run(app, t);
+                });
         return t;
     }
 
-    private static void run(Context c, Task t) {
+    private static void run(Context c, Task t) throws IOException {
         CatalogEntry e = t.entry;
         try {
             File image = imageFile(c, e);
             if (!image.isFile()) {
                 File part = new File(libraryDir(c), e.fileName + ".part");
-                download(t, part);
+                downloadWithRetries(c, t, part);
                 t.phase = Phase.VERIFYING;
-                notifyListeners(true);
-                String actual = digest(t, part, e.checksumAlgo);
+                report(c, t);
+                String actual = digest(c, t, part, e.checksumAlgo);
                 if (!actual.equalsIgnoreCase(e.checksumValue)) {
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();
@@ -138,31 +162,61 @@ public final class Downloader {
                     if (!part.renameTo(image)) throw new IOException("Cannot move image");
                 } else {
                     t.phase = Phase.UNPACKING;
-                    notifyListeners(true);
+                    report(c, t);
                     File tmp = new File(image.getPath() + ".tmp");
-                    unpack(t, part, tmp);
+                    unpack(c, t, part, tmp);
                     if (!tmp.renameTo(image)) throw new IOException("Cannot move image");
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();
                 }
             }
+            t.done = 0;
+            t.total = 0;
             t.phase = Phase.CREATING;
-            notifyListeners(true);
+            report(c, t);
             t.vmId = createVm(c, e, image).id;
             t.phase = Phase.DONE;
         } catch (CancelledException ce) {
             t.phase = Phase.CANCELLED;
-        } catch (Exception ex) {
+            throw ce;
+        } catch (Throwable ex) {
             t.error = ex.getMessage() != null ? ex.getMessage() : ex.toString();
             t.phase = Phase.FAILED;
+            throw ex;
+        } finally {
+            report(c, t);
         }
-        notifyListeners(true);
     }
 
     private static final class CancelledException extends IOException {
     }
 
-    private static void download(Task t, File part) throws IOException {
+    static void downloadWithRetries(Context c, Task t, File part) throws IOException {
+        int failures = 0;
+        while (true) {
+            long before = part.length();
+            try {
+                download(c, t, part);
+                return;
+            } catch (IOException e) {
+                // Lost connections have exception types of their own. Errors reported by
+                // download() itself (no space, HTTP errors) are final.
+                if (e.getClass() == IOException.class || t.cancelled()) throw e;
+                if (part.length() > before) failures = 0;
+                if (++failures > RETRIES) throw e;
+                for (int waited = 0; waited < failures * retryStepMs; waited += 100) {
+                    if (t.cancelled()) throw new CancelledException();
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException x) {
+                        throw new CancelledException();
+                    }
+                }
+            }
+        }
+    }
+
+    private static void download(Context c, Task t, File part) throws IOException {
         long have = part.isFile() ? part.length() : 0;
         if (t.entry.sizeBytes > 0 && have == t.entry.sizeBytes) {
             t.done = have;
@@ -182,7 +236,7 @@ public final class Downloader {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(20000);
             conn.setReadTimeout(60000);
-            conn.setRequestProperty("User-Agent", "Maple-VM/1.0 (Android)");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("Accept-Encoding", "identity");
             if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
             int code = conn.getResponseCode();
@@ -225,18 +279,22 @@ public final class Downloader {
                 byte[] buf = new byte[1 << 16];
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (t.cancel) throw new CancelledException();
+                    if (t.cancelled()) throw new CancelledException();
                     out.write(buf, 0, n);
                     t.done += n;
-                    notifyListeners(false);
+                    report(c, t);
                 }
+            }
+            if (len > 0 && t.done < have + len) {
+                // Retried by the caller; it must not be taken for a complete, damaged file.
+                throw new EOFException("The connection was lost");
             }
         } finally {
             conn.disconnect();
         }
     }
 
-    private static String digest(Task t, File f, String algo) throws IOException {
+    private static String digest(Context c, Task t, File f, String algo) throws IOException {
         MessageDigest md;
         try {
             md = MessageDigest.getInstance(algo.toUpperCase(Locale.ROOT)
@@ -250,16 +308,16 @@ public final class Downloader {
             byte[] buf = new byte[1 << 16];
             int n;
             while ((n = in.read(buf)) > 0) {
-                if (t.cancel) throw new CancelledException();
+                if (t.cancelled()) throw new CancelledException();
                 md.update(buf, 0, n);
                 t.done += n;
-                notifyListeners(false);
+                report(c, t);
             }
         }
         return Io.hex(md.digest());
     }
 
-    private static void unpack(Task t, File archive, File out) throws IOException {
+    private static void unpack(Context c, Task t, File archive, File out) throws IOException {
         CatalogEntry e = t.entry;
         t.done = 0;
         t.total = 0;
@@ -294,10 +352,10 @@ public final class Downloader {
                 byte[] buf = new byte[1 << 16];
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (t.cancel) throw new CancelledException();
+                    if (t.cancelled()) throw new CancelledException();
                     os.write(buf, 0, n);
                     t.done += n;
-                    notifyListeners(false);
+                    report(c, t);
                 }
             }
         }
@@ -320,8 +378,8 @@ public final class Downloader {
     public static VmConfig createVm(Context c, CatalogEntry e, File image) throws IOException {
         VmStore store = new VmStore(c);
         VmConfig vm = new VmConfig();
-        vm.name = e.name + (e.version.isEmpty() ? "" : " " + e.version)
-                + (e.isArm() ? " (ARM64)" : "");
+        vm.name = store.uniqueName(e.name + (e.version.isEmpty() ? "" : " " + e.version)
+                + (e.isArm() ? " (ARM64)" : ""));
         vm.arch = e.isArm() ? VmConfig.ARCH_AARCH64 : VmConfig.ARCH_X86_64;
         vm.os = OsType.fromCatalog(e.os);
         vm.firmware = e.isArm() ? VmConfig.FW_UEFI : e.firmware;

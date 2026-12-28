@@ -5,7 +5,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /** Everything Maple knows about one virtual machine. Persisted as vms/&lt;id&gt;/config.json. */
@@ -84,9 +87,19 @@ public final class VmConfig {
     public boolean highRefresh = true;
     public boolean showHud = false;
     public boolean showKeys = true;
+    /** Buttons drawn over the screen, and whether they are shown. */
+    public final List<PadButton> pad = new ArrayList<>();
+    public boolean showPad = false;
+    /**
+     * Gamepad controls that differ from the defaults: control name to {@link InputAction} text,
+     * or "" for a control that does nothing. See {@code GamepadMap}.
+     */
+    public final Map<String, String> gamepad = new TreeMap<>();
 
     public boolean win11Helper = false;
     public boolean suspendOnStop = false;
+    /** Keeps the processor awake while the VM runs, so that it works with the screen off. */
+    public boolean keepAwake = false;
     /** A "maple-suspend" snapshot exists and should be resumed on next start. */
     public boolean hasSuspendState = false;
     /** Snapshot to start from on the next start only (set from the snapshots screen), or "". */
@@ -105,6 +118,11 @@ public final class VmConfig {
 
     public boolean hasDisk() {
         return !diskFile.isEmpty() || !diskUri.isEmpty();
+    }
+
+    /** The disk lives in Maple's own storage (and not in a file elsewhere on the phone). */
+    public boolean hasInternalDisk() {
+        return diskUri.isEmpty() && !diskFile.isEmpty();
     }
 
     public boolean hasCd() {
@@ -146,8 +164,16 @@ public final class VmConfig {
         o.put("highRefresh", highRefresh);
         o.put("showHud", showHud);
         o.put("showKeys", showKeys);
+        JSONArray pb = new JSONArray();
+        for (PadButton b : pad) pb.put(b.toJson());
+        o.put("pad", pb);
+        o.put("showPad", showPad);
+        JSONObject gp = new JSONObject();
+        for (Map.Entry<String, String> e : gamepad.entrySet()) gp.put(e.getKey(), e.getValue());
+        o.put("gamepad", gp);
         o.put("win11Helper", win11Helper);
         o.put("suspendOnStop", suspendOnStop);
+        o.put("keepAwake", keepAwake);
         o.put("hasSuspendState", hasSuspendState);
         o.put("bootSnapshot", bootSnapshot);
         o.put("created", created);
@@ -193,8 +219,22 @@ public final class VmConfig {
         c.highRefresh = o.optBoolean("highRefresh", true);
         c.showHud = o.optBoolean("showHud", false);
         c.showKeys = o.optBoolean("showKeys", true);
+        JSONArray pb = o.optJSONArray("pad");
+        for (int i = 0; pb != null && i < pb.length(); i++) {
+            PadButton b = PadButton.fromJson(pb.optJSONObject(i));
+            if (b != null) c.pad.add(b);
+        }
+        c.showPad = o.optBoolean("showPad", false);
+        JSONObject gp = o.optJSONObject("gamepad");
+        if (gp != null) {
+            for (Iterator<String> it = gp.keys(); it.hasNext(); ) {
+                String k = it.next();
+                c.gamepad.put(k, gp.optString(k, ""));
+            }
+        }
         c.win11Helper = o.optBoolean("win11Helper", false);
         c.suspendOnStop = o.optBoolean("suspendOnStop", false);
+        c.keepAwake = o.optBoolean("keepAwake", false);
         c.hasSuspendState = o.optBoolean("hasSuspendState", false);
         c.bootSnapshot = o.optString("bootSnapshot", "");
         c.created = o.optLong("created", System.currentTimeMillis());

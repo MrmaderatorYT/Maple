@@ -5,8 +5,11 @@ import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -30,10 +33,21 @@ import com.ccs.maple.model.VmConfig;
 import com.ccs.maple.model.VmStore;
 import com.ccs.maple.qemu.QemuAssets;
 import com.ccs.maple.qemu.QemuCommandBuilder;
+import com.ccs.maple.qemu.VmService;
+import com.ccs.maple.util.DiskInfo;
+import com.ccs.maple.util.HostMemory;
 import com.ccs.maple.util.SharedFolder;
+import com.ccs.maple.util.Sizes;
+import com.ccs.maple.work.Jobs;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Create or edit a virtual machine. */
 public final class EditVmActivity extends Activity {
@@ -42,6 +56,19 @@ public final class EditVmActivity extends Activity {
     private static final int REQ_CD = 1;
     private static final int REQ_DISK = 2;
     private static final int REQ_SHARE = 3;
+
+    private static final Set<EditVmActivity> open = new HashSet<>();
+
+    // Unsaved input, kept while the screen is recreated (rotation, or the system reclaiming
+    // memory while a file picker is open).
+    private static final String KEEP_VM = "vm";
+    private static final String KEEP_NEW = "new";
+    private static final String KEEP_DISK_GB = "diskGb";
+    private static final String KEEP_RAM = "ram";
+    private static final String KEEP_FORWARDS = "forwards";
+    private static final String KEEP_INSPECT = "inspect";
+    private static final String KEEP_SCROLL = "scroll";
+    private static final String KEEP_ORIGINAL = "original";
 
     private static final String[] ARCHES = {VmConfig.ARCH_X86_64, VmConfig.ARCH_AARCH64};
     private static final String[] FIRMWARES = {VmConfig.FW_BIOS, VmConfig.FW_UEFI};
@@ -61,13 +88,20 @@ public final class EditVmActivity extends Activity {
     private boolean isNew;
     /** Size of a blank disk to create on save; 0 = none. */
     private int pendingDiskGb;
+    /** The chosen installer image is still being looked at. */
+    private boolean inspecting;
+    /** What the form contained when it was opened; see {@link #contents()}. */
+    private String original;
 
+    private ScrollView scroll;
     private LinearLayout form;
     private EditText name;
     private Spinner os;
     private Spinner arch;
     private Spinner firmware;
     private EditText ram;
+    private TextView ramHint;
+    private int safeRamMb;
     private Spinner cpus;
     private TextView diskInfo;
     private TextView cdInfo;
@@ -89,20 +123,122 @@ public final class EditVmActivity extends Activity {
     private TextView speedLabel;
     private CheckBox highRefresh;
     private CheckBox suspendOnStop;
+    private CheckBox keepAwake;
     private CheckBox win11Helper;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        open.add(this);
         store = new VmStore(this);
         String id = getIntent().getStringExtra(EXTRA_ID);
         vm = id != null ? store.get(id) : null;
         isNew = vm == null;
         if (isNew) vm = new VmConfig();
+        boolean restored = savedInstanceState != null && restore(savedInstanceState);
         setTitle(isNew ? R.string.action_new_vm : R.string.action_edit);
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
+        safeRamMb = HostMemory.safeGuestMb(HostMemory.totalBytes(this));
         buildForm();
         bind();
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Apps targeting Android 16 no longer get onBackPressed().
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
+        }
+        if (restored) {
+            original = savedInstanceState.getString(KEEP_ORIGINAL);
+            // As typed, even if it is not valid yet.
+            ram.setText(savedInstanceState.getString(KEEP_RAM));
+            forwards.setText(savedInstanceState.getString(KEEP_FORWARDS));
+            int y = savedInstanceState.getInt(KEEP_SCROLL);
+            scroll.post(() -> scroll.scrollTo(0, y));
+            if (savedInstanceState.getBoolean(KEEP_INSPECT)) inspectInstaller();
+        } else {
+            original = contents();
+        }
+    }
+
+    /** Everything the user can change here, to tell whether there is something to save. */
+    private String contents() {
+        readForm();
+        try {
+            return vm.toJson() + "\n" + pendingDiskGb + "\n" + ram.getText() + "\n"
+                    + forwards.getText();
+        } catch (JSONException e) {
+            return "";
+        }
+    }
+
+    /** Closes the screen, but asks first if that would throw changes away. */
+    private void leave() {
+        if (contents().equals(original)) {
+            finish();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.unsaved_title)
+                .setMessage(R.string.unsaved_text)
+                .setPositiveButton(R.string.action_save, (d, w) -> save())
+                .setNegativeButton(R.string.action_dont_save, (d, w) -> finish())
+                .setNeutralButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** True while there may be a picked folder or file that is not saved with its VM yet. */
+    static boolean isOpen() {
+        return !open.isEmpty();
+    }
+
+    @Override
+    protected void onPause() {
+        // Before the main screen is resumed, unlike onDestroy().
+        if (isFinishing()) open.remove(this);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        open.remove(this);
+        super.onDestroy();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    @android.annotation.SuppressLint("GestureBackNavigation") // Android 12 and older only
+    public void onBackPressed() {
+        leave();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        readForm();
+        try {
+            out.putString(KEEP_VM, vm.toJson().toString());
+        } catch (JSONException e) {
+            return; // the form then starts from the stored VM, as without saved input
+        }
+        out.putBoolean(KEEP_NEW, isNew);
+        out.putInt(KEEP_DISK_GB, pendingDiskGb);
+        out.putString(KEEP_RAM, ram.getText().toString());
+        out.putString(KEEP_FORWARDS, forwards.getText().toString());
+        out.putBoolean(KEEP_INSPECT, inspecting);
+        out.putInt(KEEP_SCROLL, scroll.getScrollY());
+        out.putString(KEEP_ORIGINAL, original);
+    }
+
+    private boolean restore(Bundle in) {
+        String json = in.getString(KEEP_VM);
+        if (json == null) return false;
+        try {
+            vm = VmConfig.fromJson(new JSONObject(json));
+        } catch (JSONException e) {
+            return false;
+        }
+        isNew = in.getBoolean(KEEP_NEW);
+        pendingDiskGb = in.getInt(KEEP_DISK_GB);
+        return true;
     }
 
     // ------------------------------------------------------------------ form construction
@@ -183,7 +319,7 @@ public final class EditVmActivity extends Activity {
     }
 
     private void buildForm() {
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(4), dp(18), dp(40));
@@ -213,10 +349,10 @@ public final class EditVmActivity extends Activity {
         buttons(new int[]{R.string.action_new_disk, R.string.action_choose,
                         R.string.action_remove},
                 new View.OnClickListener[]{v -> askDiskSize(), v -> pick(REQ_DISK), v -> {
-                    pendingDiskGb = 0;
-                    vm.diskUri = "";
-                    if (isNew) vm.diskFile = "";
-                    else if (!vm.diskFile.isEmpty()) confirmDetachDisk();
+                    // Takes back the last choice first. Files are only touched on saving.
+                    if (pendingDiskGb > 0) pendingDiskGb = 0;
+                    else if (!vm.diskUri.isEmpty()) vm.diskUri = "";
+                    else vm.diskFile = "";
                     refreshMedia();
                 }});
 
@@ -232,6 +368,22 @@ public final class EditVmActivity extends Activity {
         firmware = spinner(new String[]{"BIOS", "UEFI"});
         label(R.string.f_ram);
         ram = edit(InputType.TYPE_CLASS_NUMBER);
+        ramHint = label(R.string.none);
+        ramHint.setPadding(0, 0, 0, 0);
+        ram.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                refreshRamHint();
+            }
+        });
         label(R.string.f_cpus);
         cpus = spinner(new String[]{getString(R.string.auto), "1", "2", "3", "4", "5", "6", "7",
                 "8"});
@@ -240,6 +392,9 @@ public final class EditVmActivity extends Activity {
                 R.string.profile_sustained));
         win11Helper = check(R.string.f_win11_helper);
         suspendOnStop = check(R.string.f_suspend_on_stop);
+        keepAwake = check(R.string.f_keep_awake);
+        TextView awakeHint = label(R.string.keep_awake_hint);
+        awakeHint.setPadding(0, 0, 0, 0);
 
         section(R.string.sec_display);
         label(R.string.f_resolution);
@@ -297,7 +452,10 @@ public final class EditVmActivity extends Activity {
         section(R.string.sec_share);
         shareInfo = info();
         buttons(new int[]{R.string.action_choose, R.string.action_remove},
-                new View.OnClickListener[]{v -> pickShare(), v -> removeShare()});
+                new View.OnClickListener[]{v -> pickShare(), v -> {
+                    vm.sharedUri = "";
+                    refreshMedia();
+                }});
         shareWritable = check(R.string.f_share_writable);
         TextView hint = label(R.string.share_hint);
         hint.setPadding(0, 0, 0, 0);
@@ -344,6 +502,7 @@ public final class EditVmActivity extends Activity {
         profile.setSelection(indexOf(PROFILES, vm.profile));
         win11Helper.setChecked(vm.win11Helper);
         suspendOnStop.setChecked(vm.suspendOnStop);
+        keepAwake.setChecked(vm.keepAwake);
         int r = 2;
         for (int i = 0; i < RESOLUTIONS.length; i++) {
             if (RESOLUTIONS[i][0] == vm.displayWidth && RESOLUTIONS[i][1] == vm.displayHeight) {
@@ -374,17 +533,41 @@ public final class EditVmActivity extends Activity {
         } else {
             cdInfo.setText(R.string.none);
         }
+        boolean ownDisk = !storedDisk().isEmpty();
         if (pendingDiskGb > 0) {
-            diskInfo.setText(getString(R.string.disk_new, pendingDiskGb));
+            diskInfo.setText(getString(ownDisk ? R.string.disk_replace : R.string.disk_new,
+                    pendingDiskGb));
         } else if (!vm.diskUri.isEmpty()) {
             diskInfo.setText(QemuCommandBuilder.displayName(this, Uri.parse(vm.diskUri)));
         } else if (!vm.diskFile.isEmpty()) {
             diskInfo.setText(getString(R.string.disk_internal, vm.diskFile));
         } else {
-            diskInfo.setText(R.string.none);
+            diskInfo.setText(ownDisk ? R.string.disk_removed : R.string.none);
         }
         shareInfo.setText(vm.sharedUri.isEmpty() ? getString(R.string.none)
                 : SharedFolder.displayName(this, Uri.parse(vm.sharedUri)));
+    }
+
+    /** File name of the disk this VM has in Maple's storage right now, or "". */
+    private String storedDisk() {
+        VmConfig stored = isNew ? null : store.get(vm.id);
+        return stored == null ? "" : stored.diskFile;
+    }
+
+    /** The memory typed in, or 0 if that is not a number. */
+    private int typedRamMb() {
+        try {
+            return Integer.parseInt(ram.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private void refreshRamHint() {
+        boolean tooMuch = typedRamMb() > safeRamMb;
+        ramHint.setText(getString(tooMuch ? R.string.ram_hint_too_much : R.string.ram_hint,
+                Sizes.format(this, HostMemory.totalBytes(this)), safeRamMb));
+        ramHint.setTextColor(getColor(tooMuch ? R.color.state_paused : R.color.text_secondary));
     }
 
     // ------------------------------------------------------------------ media pickers
@@ -403,32 +586,17 @@ public final class EditVmActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.disk_size_title)
                 .setMessage(R.string.disk_size_text)
-                .setView(size)
+                .setView(InputField.inDialog(this, size))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     try {
                         int gb = Integer.parseInt(size.getText().toString().trim());
                         if (gb < 1 || gb > 2048) throw new NumberFormatException();
                         pendingDiskGb = gb;
-                        vm.diskUri = "";
                         refreshMedia();
                     } catch (NumberFormatException e) {
                         Toast.makeText(this, R.string.err_disk_size, Toast.LENGTH_SHORT).show();
                     }
-                })
-                .show();
-    }
-
-    private void confirmDetachDisk() {
-        new AlertDialog.Builder(this)
-                .setMessage(R.string.confirm_delete_disk)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.action_delete, (d, w) -> {
-                    //noinspection ResultOfMethodCallIgnored
-                    new File(store.dir(vm), vm.diskFile).delete();
-                    vm.diskFile = "";
-                    vm.hasSuspendState = false;
-                    refreshMedia();
                 })
                 .show();
     }
@@ -446,7 +614,7 @@ public final class EditVmActivity extends Activity {
 
     /** IPv4 addresses of the network the phone is connected to. */
     private List<String> localAddresses() {
-        List<String> out = new java.util.ArrayList<>();
+        List<String> out = new ArrayList<>();
         try {
             android.net.ConnectivityManager cm = getSystemService(
                     android.net.ConnectivityManager.class);
@@ -467,21 +635,6 @@ public final class EditVmActivity extends Activity {
 
     private void pickShare() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SHARE);
-    }
-
-    private void removeShare() {
-        if (!vm.sharedUri.isEmpty()) {
-            try {
-                getContentResolver().releasePersistableUriPermission(Uri.parse(vm.sharedUri),
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            } catch (SecurityException ignored) {
-                // already gone
-            }
-        }
-        vm.sharedUri = "";
-        SharedFolder.clear(store.dir(vm));
-        refreshMedia();
     }
 
     @Override
@@ -526,11 +679,20 @@ public final class EditVmActivity extends Activity {
         vm.cdUri = uri.toString();
         vm.cdPath = "";
         vm.cdLabel = display;
+        inspectInstaller();
+    }
+
+    private void inspectInstaller() {
+        final Uri uri = Uri.parse(vm.cdUri);
+        final String display = vm.cdLabel;
+        inspecting = true;
         ProgressDialog pd = ProgressDialog.show(this, null, getString(R.string.inspecting), true);
         new Thread(() -> {
             IsoInspector.Info info = IsoInspector.inspect(getApplicationContext(), uri, display);
             runOnUiThread(() -> {
+                if (isDestroyed()) return; // the recreated screen inspects the image itself
                 pd.dismiss();
+                inspecting = false;
                 applyInspection(info, display);
             });
         }, "iso-inspect").start();
@@ -571,7 +733,7 @@ public final class EditVmActivity extends Activity {
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         if (item.getItemId() == android.R.id.home) {
-            finish();
+            leave();
             return true;
         }
         if (item.getItemId() == 1) {
@@ -581,6 +743,34 @@ public final class EditVmActivity extends Activity {
         return super.onOptionsItemSelected(item);
     }
 
+    /** Copies everything that needs no checking from the form into {@link #vm}. */
+    private void readForm() {
+        vm.name = name.getText().toString().trim();
+        vm.os = OsType.values()[os.getSelectedItemPosition()];
+        vm.arch = ARCHES[arch.getSelectedItemPosition()];
+        vm.firmware = vm.isArm() ? VmConfig.FW_UEFI
+                : FIRMWARES[firmware.getSelectedItemPosition()];
+        vm.cpus = cpus.getSelectedItemPosition();
+        vm.profile = PROFILES[profile.getSelectedItemPosition()];
+        vm.win11Helper = win11Helper.isChecked() && vm.os == OsType.WIN_11;
+        vm.suspendOnStop = suspendOnStop.isChecked();
+        vm.keepAwake = keepAwake.isChecked();
+        int[] res = RESOLUTIONS[resolution.getSelectedItemPosition()];
+        vm.displayWidth = res[0];
+        vm.displayHeight = res[1];
+        vm.scaling = SCALINGS[scaling.getSelectedItemPosition()];
+        vm.orientation = ORIENTATIONS[orientation.getSelectedItemPosition()];
+        vm.highRefresh = highRefresh.isChecked();
+        vm.inputMode = INPUTS[input.getSelectedItemPosition()];
+        vm.pointerSpeed = speed.getProgress() + 25;
+        vm.network = network.isChecked();
+        vm.sound = sound.isChecked();
+        vm.lanAccess = lanAccess.isChecked();
+        vm.serialConsole = serialConsole.isChecked();
+        vm.sharedWritable = shareWritable.isChecked();
+        vm.bootCdFirst = bootCdFirst.isChecked();
+    }
+
     private void save() {
         String n = name.getText().toString().trim();
         if (n.isEmpty()) {
@@ -588,12 +778,12 @@ public final class EditVmActivity extends Activity {
             name.requestFocus();
             return;
         }
-        int ramMb;
-        try {
-            ramMb = Integer.parseInt(ram.getText().toString().trim());
-        } catch (NumberFormatException e) {
-            ramMb = 0;
+        if (VmService.isRunning(vm.id) || Jobs.forVm(vm.id) != null) {
+            // Possible when it was started meanwhile, for example from a home screen shortcut.
+            Toast.makeText(this, R.string.err_vm_busy, Toast.LENGTH_LONG).show();
+            return;
         }
+        int ramMb = typedRamMb();
         if (ramMb < 16 || ramMb > 16384) {
             ram.setError(getString(R.string.err_ram));
             ram.requestFocus();
@@ -605,35 +795,53 @@ public final class EditVmActivity extends Activity {
             forwards.requestFocus();
             return;
         }
-        vm.name = n;
-        vm.os = OsType.values()[os.getSelectedItemPosition()];
-        vm.arch = ARCHES[arch.getSelectedItemPosition()];
-        vm.firmware = vm.isArm() ? VmConfig.FW_UEFI
-                : FIRMWARES[firmware.getSelectedItemPosition()];
+        readForm();
         vm.ramMb = ramMb;
-        vm.cpus = cpus.getSelectedItemPosition();
-        vm.profile = PROFILES[profile.getSelectedItemPosition()];
-        vm.win11Helper = win11Helper.isChecked() && vm.os == OsType.WIN_11;
-        vm.suspendOnStop = suspendOnStop.isChecked();
-        int[] res = RESOLUTIONS[resolution.getSelectedItemPosition()];
-        vm.displayWidth = res[0];
-        vm.displayHeight = res[1];
-        vm.scaling = SCALINGS[scaling.getSelectedItemPosition()];
-        vm.orientation = ORIENTATIONS[orientation.getSelectedItemPosition()];
-        vm.highRefresh = highRefresh.isChecked();
-        vm.inputMode = INPUTS[input.getSelectedItemPosition()];
-        vm.pointerSpeed = speed.getProgress() + 25;
-        vm.network = network.isChecked();
         vm.portForwards.clear();
         vm.portForwards.addAll(fwd);
-        vm.sound = sound.isChecked();
-        vm.lanAccess = lanAccess.isChecked();
-        vm.serialConsole = serialConsole.isChecked();
-        vm.sharedWritable = shareWritable.isChecked();
-        vm.bootCdFirst = bootCdFirst.isChecked();
-        // The virtual hardware may have changed, so an old suspended state no longer fits.
-        vm.hasSuspendState = false;
 
+        // The stored flag counts, not the one read when this screen opened: the VM may have been
+        // started since, and loading a state twice would damage the guest's file system.
+        VmConfig stored = isNew ? null : store.get(vm.id);
+        boolean suspended = stored != null && stored.hasSuspendState;
+        boolean fits = suspended && pendingDiskGb == 0 && QemuCommandBuilder.hardwareKey(stored)
+                .equals(QemuCommandBuilder.hardwareKey(vm));
+        boolean losesDisk = stored != null && !stored.diskFile.isEmpty()
+                && (pendingDiskGb > 0 || vm.diskFile.isEmpty());
+        boolean tooMuchRam = ramMb > safeRamMb && (stored == null || stored.ramMb != ramMb);
+
+        int title = 0;
+        List<String> warnings = new ArrayList<>();
+        if (losesDisk) {
+            title = R.string.lose_disk_title;
+            warnings.add(getString(R.string.lose_disk_text, Sizes.format(this, DiskInfo.usedBytes(
+                    new File(store.dir(vm), stored.diskFile)))));
+        }
+        if (suspended && !fits) {
+            if (title == 0) title = R.string.discard_state_title;
+            warnings.add(getString(R.string.discard_state_text));
+        }
+        if (tooMuchRam) {
+            if (title == 0) title = R.string.ram_warn_title;
+            warnings.add(getString(R.string.ram_warn_text,
+                    Sizes.format(this, HostMemory.totalBytes(this)), safeRamMb));
+        }
+        if (warnings.isEmpty()) {
+            finishSave(stored, fits);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(String.join("\n\n", warnings))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(losesDisk ? R.string.action_delete_save : R.string.action_save,
+                        (d, w) -> finishSave(stored, fits))
+                .show();
+    }
+
+    /** Creates a new disk if one was asked for, stores the VM and closes the screen. */
+    private void finishSave(VmConfig stored, boolean keepSuspendState) {
+        vm.hasSuspendState = keepSuspendState;
         if (pendingDiskGb > 0) {
             if (!QemuAssets.imgBinary(this).isFile()) {
                 new AlertDialog.Builder(this).setTitle(R.string.err_no_qemu_title)
@@ -647,10 +855,13 @@ public final class EditVmActivity extends Activity {
             new Thread(() -> {
                 String error = null;
                 try {
+                    // The old disk goes away only once the new one is there.
                     File dir = store.dir(vm);
-                    File disk = new File(dir, "disk.qcow2");
-                    if (disk.exists() && !disk.delete()) throw new java.io.IOException("busy");
-                    QemuAssets.createQcow2(getApplicationContext(), disk, gb);
+                    File fresh = new File(dir, "new.qcow2");
+                    QemuAssets.createQcow2(getApplicationContext(), fresh, gb);
+                    if (!fresh.renameTo(new File(dir, "disk.qcow2"))) {
+                        throw new java.io.IOException("cannot replace the disk");
+                    }
                     vm.diskFile = "disk.qcow2";
                     vm.diskUri = "";
                 } catch (Exception e) {
@@ -664,14 +875,28 @@ public final class EditVmActivity extends Activity {
                                 .setPositiveButton(android.R.string.ok, null).show();
                     } else {
                         pendingDiskGb = 0;
-                        store.save(vm);
-                        finish();
+                        store(stored);
                     }
                 });
             }, "disk-create").start();
             return;
         }
+        store(stored);
+    }
+
+    /** Stores the VM, cleans up what it no longer uses and closes the screen. */
+    private void store(VmConfig before) {
         store.save(vm);
+        if (before != null) {
+            if (!before.diskFile.isEmpty() && !before.diskFile.equals(vm.diskFile)) {
+                //noinspection ResultOfMethodCallIgnored
+                new File(store.dir(vm), before.diskFile).delete();
+            }
+            // Access to a folder that is no longer used is given back by the main screen.
+            if (!before.sharedUri.isEmpty() && vm.sharedUri.isEmpty()) {
+                SharedFolder.clear(store.dir(vm));
+            }
+        }
         finish();
     }
 }
